@@ -150,7 +150,17 @@ def curseforge_release(project, game, other_games=False):
     return sources.curseforge_release(catalog.curseforge_id(project), game, catalog.curseforge_updated(project), other_games=elsewhere)
 
 
-def install_one(request, game, state, replaces=None, installed=None, other_games=False):
+PROGRESS_PREFIX = "PROGRESS:"
+
+
+def report_progress(enabled, **event):
+    """Write a line-delimited progress event to stderr so stdout stays one JSON response."""
+    if enabled:
+        sys.stderr.write(PROGRESS_PREFIX + json.dumps(event) + "\n")
+        sys.stderr.flush()
+
+
+def install_one(request, game, state, replaces=None, installed=None, other_games=False, on_progress=None):
     """Install one addon. Returns (message, record key).
 
     replaces is the installed addon's id when this takes it over. installed is
@@ -168,7 +178,12 @@ def install_one(request, game, state, replaces=None, installed=None, other_games
         archive = fetch.get("path")
         if not archive:
             archive = workspace / "download.zip"
-            sources.download(fetch["url"], archive, fetch.get("md5", ""), fetch.get("size", 0))
+            if on_progress:
+                on_progress("downloading", 0, fetch.get("size", 0))
+            sources.download(fetch["url"], archive, fetch.get("md5", ""), fetch.get("size", 0),
+                             on_progress=(lambda done, total: on_progress("downloading", done, total)) if on_progress else None)
+        if on_progress:
+            on_progress("installing", 0, 0)
         unpacked = workspace / "unpacked"
         unpacked.mkdir()
         staged = sources.extract_addons(archive, unpacked)
@@ -460,29 +475,48 @@ def update(request):
     records = {r["key"]: r for r in library.packages(state, game)}
     index = other_sites(catalog.load_entries())
     preferred = request.get("sources") or {}
+    ids = list(request.get("ids", []))
+    progress = bool(request.get("progress"))
+    total = len(ids)
     results = []
-    for key in request.get("ids", []):
+    for position, key in enumerate(ids, 1):
         row = rows.get(key)
+        name = row["name"] if row else key
+        report_progress(progress, event="start", id=key, name=name, current=position, total=total)
         if not row or not row["links"]:
-            results.append({"id": key, "ok": False, "message": f"{row['name'] if row else key}: no source to update from."})
+            results.append({"id": key, "ok": False, "message": f"{name}: no source to update from."})
+            report_progress(progress, event="done", id=key, name=name, ok=False, completed=position, total=total)
             continue
         # Start with the source whose check found the update.
         links = sorted(with_fallbacks(row, index, game), key=lambda link: link["source"] != preferred.get(key))
         if not links:
             results.append({"id": key, "ok": False, "message": unlisted(row, game)})
+            report_progress(progress, event="done", id=key, name=name, ok=False, completed=position, total=total)
             continue
+        last_sent = 0.0
+        def on_phase(phase, downloaded, size):
+            nonlocal last_sent
+            now = time.monotonic()
+            # Throttle mid-stream byte counts while always reporting phase changes and completion.
+            if phase == "downloading" and downloaded and (not size or downloaded < size) and now - last_sent < 0.1:
+                return
+            last_sent = now
+            report_progress(progress, event="phase", id=key, name=name, phase=phase,
+                            downloaded=downloaded, size=size, current=position, total=total)
         problems = []
         for link in links:
             try:
                 record = records.get(key) or {}
                 message, new_key = install_one({"source": link["source"], "id": link["id"]}, game, state, replaces=key,
-                                               installed=(row, records.get(key)), other_games=bool(record.get("otherGame")))
+                                               installed=(row, records.get(key)), other_games=bool(record.get("otherGame")),
+                                               on_progress=on_phase if progress else None)
                 results.append({"id": key, "ok": True, "message": " ".join([message] + add_requirements(game, state, [new_key]))})
                 break
             except Problem as error:
                 problems.append(f"{SOURCE_NAMES[link['source']]}: {error}")
         else:
             results.append({"id": key, "ok": False, "message": f"{row['name']}: {' '.join(problems)}"})
+        report_progress(progress, event="done", id=key, name=name, ok=results[-1]["ok"], completed=position, total=total)
     return {"results": results}
 
 

@@ -149,10 +149,12 @@ class CurseForge(FakeInstall):
         self.assertEqual(target.stat().st_size, size)
 
     def test_size_check(self):
+        seen = []
         with patch.object(sources, "archive_chunks", return_value=[b"12", b"345"]):
-            sources.download("https://example.invalid/a.zip", self.home / "ok.zip", size=5)
+            sources.download("https://example.invalid/a.zip", self.home / "ok.zip", size=5, on_progress=lambda done, total: seen.append((done, total)))
             with self.assertRaises(sources.Problem):
                 sources.download("https://example.invalid/a.zip", self.home / "bad.zip", size=6)
+        self.assertEqual(seen, [(2, 5), (5, 5)])
 
     def test_oversized_stream_leaves_original_untouched(self):
         destination = self.home / "archive.zip"

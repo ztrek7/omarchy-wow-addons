@@ -48,6 +48,9 @@ Scope {
     property var dialogTarget: ({})
     property var installQueue: []
     property var activeInstall: null
+    // Active update batch, updated live from backend.py progress events.
+    property var updateProgress: null
+    readonly property bool updating: !!updateProgress
     readonly property bool busy: !!request.action || !!activeInstall || installQueue.length > 0
     readonly property bool canInstall: !!game && (!busy || !!activeInstall || installQueue.length > 0)
 
@@ -84,6 +87,12 @@ Scope {
         if (n >= 1e3) return (n / 1e3).toFixed(n >= 1e4 ? 0 : 1) + "K"
         return String(n)
     }
+    function formatBytes(n) {
+        if (n >= 1024 * 1024 * 1024) return (n / (1024 * 1024 * 1024)).toFixed(1) + " GB"
+        if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + " MB"
+        if (n >= 1024) return Math.round(n / 1024) + " KB"
+        return n + " B"
+    }
     function versionText(v) { return !v ? "" : /^\d/.test(v) ? "v" + v : v }
     function fullDate(value) { return value ? new Date(value).toLocaleDateString(Qt.locale(), "MMMM d, yyyy") : "unknown" }
     // Sites with a logo badge; anything else is described in words.
@@ -118,11 +127,21 @@ Scope {
         request = data
         output = ""
         errors = ""
+        if (data.action === "update") {
+            let ids = data.ids || []
+            let firstId = ids[0] || ""
+            let firstName = addons.find(a => a.id === firstId)?.name || ""
+            updateProgress = {
+                ids: ids.slice(), currentId: firstId, currentName: firstName,
+                phase: "", downloaded: 0, size: 0, completed: 0, total: ids.length, done: {}
+            }
+        }
         // A refresh after a change keeps that change's message in the status line.
         if (!followUp) {
             failed = false
-            status = ({list: "Reading your AddOns folder…", install: "Downloading and installing…", requirements: "Installing what it needs…",
-                       update: "Installing updates…", updateManager: "Updating WoW Addons…", remove: "Moving to the trash…", enable: "Enabling…", disable: "Disabling…", configure: "Saving settings…"})[data.action] || "Working…"
+            status = data.action === "update" ? updateSummary()
+                : ({list: "Reading your AddOns folder…", install: "Downloading and installing…", requirements: "Installing what it needs…",
+                    updateManager: "Updating WoW Addons…", remove: "Moving to the trash…", enable: "Enabling…", disable: "Disabling…", configure: "Saving settings…"})[data.action] || "Working…"
         }
         worker.command = ["python3", helper(), JSON.stringify(data)]
         worker.running = true
@@ -150,9 +169,67 @@ Scope {
         execute({action: "updateManager", version: managerRelease.latest})
     }
     function update(ids) {
+        if (!ids || !ids.length) return
         let preferred = {}
         ids.forEach(id => { if (checks[id]?.source) preferred[id] = checks[id].source })
-        execute({action: "update", ids: ids, sources: preferred})
+        execute({action: "update", ids: ids, sources: preferred, progress: true})
+    }
+    function updateStatus(id) {
+        if (!updateProgress || !id || updateProgress.ids.indexOf(id) < 0) return ""
+        if (updateProgress.done[id] === true) return "Updated"
+        if (updateProgress.done[id] === false) return "Update failed"
+        if (updateProgress.currentId === id) return "Updating…"
+        return "Queued"
+    }
+    function updateSummary() {
+        if (!updateProgress) return ""
+        let total = updateProgress.total || 0
+        let phase = ""
+        if (updateProgress.phase === "downloading") {
+            phase = updateProgress.size > 0 && updateProgress.downloaded > 0
+                ? "Downloading " + formatBytes(updateProgress.downloaded) + " / " + formatBytes(updateProgress.size)
+                : updateProgress.downloaded > 0 ? "Downloading " + formatBytes(updateProgress.downloaded) : "Downloading"
+        } else if (updateProgress.phase === "installing") {
+            phase = "Installing"
+        }
+        let suffix = phase ? " · " + phase : ""
+        if (total <= 1) return "Updating " + (updateProgress.currentName || "addon") + suffix + "…"
+        if (updateProgress.completed >= total) return "Finishing updates…"
+        let step = Math.min(total, updateProgress.completed + (updateProgress.currentId ? 1 : 0))
+        return "Updating " + step + " of " + total + (updateProgress.currentName ? " · " + updateProgress.currentName : "") + suffix + "…"
+    }
+    function updateFraction() {
+        if (!updateProgress || !updateProgress.total) return -1
+        let item = 0
+        if (updateProgress.phase === "installing") item = 0.9
+        else if (updateProgress.phase === "downloading" && updateProgress.size > 0) {
+            item = Math.min(0.85, (updateProgress.downloaded / updateProgress.size) * 0.85)
+        }
+        let fraction = (updateProgress.completed + item) / updateProgress.total
+        return fraction > 0 ? Math.min(1, fraction) : -1
+    }
+    function handleProgress(line) {
+        if (!line.startsWith("PROGRESS:")) return false
+        try {
+            let info = JSON.parse(line.slice(9))
+            if (!updateProgress) return true
+            let done = Object.assign({}, updateProgress.done)
+            if (info.event === "done" && info.id) done[info.id] = !!info.ok
+            let completed = info.event === "done" ? (info.completed || Object.keys(done).length) : updateProgress.completed
+            updateProgress = {
+                ids: updateProgress.ids,
+                currentId: info.event === "done" ? "" : (info.id || updateProgress.currentId),
+                currentName: info.name || updateProgress.currentName,
+                phase: info.event === "phase" ? (info.phase || "") : "",
+                downloaded: info.event === "phase" ? (info.downloaded || 0) : 0,
+                size: info.event === "phase" ? (info.size || 0) : 0,
+                completed: completed,
+                total: info.total || updateProgress.total,
+                done: done
+            }
+            if (info.event === "start" || info.event === "phase") status = updateSummary()
+        } catch (e) {}
+        return true
     }
     function toggle(addon) { execute({action: addon.state === "enabled" ? "disable" : "enable", id: addon.id}) }
     function installedRowFor(entry) {
@@ -291,6 +368,7 @@ Scope {
         try { data = JSON.parse(output) }
         catch (e) { data = {ok: false, error: errors.trim() || "Something went wrong (exit " + code + ")."} }
         if (!data.ok) {
+            if (request.action === "update") updateProgress = null
             log((activeInstall && request.action === "install" ? activeInstall.name + ": " : "") + (data.error || "The operation failed."), true)
             if (request.action === "updateManager") managerMessage = data.error
             if (request.action === "list" && installQueue.length) {
@@ -300,6 +378,7 @@ Scope {
             return ["install", "remove", "update"].includes(request.action)
         }
         let action = request.action
+        if (action === "update") updateProgress = null
         if (action === "updateManager") {
             restartNeeded = true
             managerRelease = {}
@@ -469,7 +548,7 @@ Scope {
     Process {
         id: worker
         stdout: SplitParser { onRead: data => app.output += data + "\n" }
-        stderr: SplitParser { onRead: data => app.errors += data + "\n" }
+        stderr: SplitParser { onRead: data => { if (!app.handleProgress(data)) app.errors += data + "\n" } }
         onExited: exitCode => {
             if (app.finish(exitCode)) {
                 app.followUp = true
@@ -477,6 +556,7 @@ Scope {
             } else {
                 app.followUp = false
                 app.request = {}
+                app.updateProgress = null
                 app.activeInstall = null
                 Qt.callLater(app.nextInstall)
             }
@@ -522,10 +602,15 @@ Scope {
         implicitHeight: 800
         minimumSize: Qt.size(960, 640)
         color: UI.Theme.background
-        onVisibleChanged: {
-            if (!visible) {
-                if (app.busy) { visible = true; app.status = "Still working. Close the window when this finishes." }
-                else Qt.quit()
+        Connections {
+            target: surface.Window.window
+            function onClosing(event) {
+                if (app.busy) {
+                    event.accepted = false
+                    app.status = "Still working. Close the window when this finishes."
+                } else {
+                    Qt.quit()
+                }
             }
         }
 
@@ -612,8 +697,12 @@ Scope {
                         UI.ActionButton { objectName: "checkButton"; visible: app.page === "installed"; text: checkWorker.running ? "Checking…" : "↻  Check updates"; enabled: !checkWorker.running && !!app.game; onClicked: app.checkUpdates(true) }
                         UI.ActionButton {
                             objectName: "updateAll"
-                            visible: app.page === "installed" && app.updateIds.length > 0
-                            text: "Update all (" + app.updateIds.length + ")"
+                            visible: app.page === "installed" && (app.updateIds.length > 0 || app.updating)
+                            text: app.updating
+                                ? (app.updateProgress.total > 1
+                                    ? "Updating " + Math.min(app.updateProgress.total, app.updateProgress.completed + (app.updateProgress.currentId ? 1 : 0)) + "/" + app.updateProgress.total + "…"
+                                    : "Updating…")
+                                : "Update all (" + app.updateIds.length + ")"
                             enabled: !app.busy
                             onClicked: app.confirm("updateAll", null)
                         }
@@ -621,6 +710,63 @@ Scope {
                         UI.ActionButton { objectName: "addButton"; text: "+  Add addon"; primary: true; enabled: app.canInstall; onClicked: app.confirm("add", null) }
                     }
                     Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: UI.Theme.border }
+                    Rectangle {
+                        id: updateBanner
+                        objectName: "updateBanner"
+                        visible: app.updating
+                        Layout.fillWidth: true
+                        implicitHeight: updateBannerColumn.implicitHeight + 22
+                        radius: 10
+                        color: UI.Theme.selected
+                        border.color: UI.Theme.accent
+                        ColumnLayout {
+                            id: updateBannerColumn
+                            anchors.fill: parent
+                            anchors.margins: 11
+                            spacing: 8
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 10
+                                Rectangle {
+                                    id: updatePulse
+                                    implicitWidth: 8; implicitHeight: 8; radius: 4
+                                    color: UI.Theme.accent
+                                    SequentialAnimation on opacity {
+                                        running: updateBanner.visible
+                                        loops: Animation.Infinite
+                                        NumberAnimation { to: 0.25; duration: 600; easing.type: Easing.InOutQuad }
+                                        NumberAnimation { to: 1.0; duration: 600; easing.type: Easing.InOutQuad }
+                                        onRunningChanged: { if (!running) updatePulse.opacity = 1.0 }
+                                    }
+                                }
+                                UI.Label {
+                                    objectName: "updateBannerLabel"
+                                    Layout.fillWidth: true
+                                    text: app.updateSummary()
+                                    font.pixelSize: 13
+                                    font.weight: Font.Medium
+                                    elide: Text.ElideRight
+                                }
+                                UI.Label {
+                                    objectName: "updateBannerCount"
+                                    visible: (app.updateProgress?.total || 0) > 1 && (app.updateProgress?.completed || 0) > 0
+                                    text: (app.updateProgress?.completed || 0) === (app.updateProgress?.total || 0)
+                                        ? (app.updateProgress?.completed || 0) + " of " + (app.updateProgress?.total || 0) + " done"
+                                        : (app.updateProgress?.completed || 0) + " done"
+                                    color: UI.Theme.muted
+                                    font.pixelSize: 11
+                                }
+                            }
+                            UI.ProgressBar {
+                                objectName: "updateProgressBar"
+                                Layout.fillWidth: true
+                                active: updateBanner.visible
+                                readonly property real fraction: app.updateFraction()
+                                indeterminate: fraction < 0
+                                value: Math.max(0, fraction)
+                            }
+                        }
+                    }
                     StackLayout {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
@@ -652,7 +798,18 @@ Scope {
                     }
                     RowLayout {
                         Layout.fillWidth: true
-                        Rectangle { implicitWidth: 6; implicitHeight: 6; radius: 3; color: app.failed ? UI.Theme.danger : app.busy ? UI.Theme.warning : UI.Theme.accent }
+                        Rectangle {
+                            id: statusDot
+                            implicitWidth: 6; implicitHeight: 6; radius: 3
+                            color: app.failed ? UI.Theme.danger : app.busy ? UI.Theme.warning : UI.Theme.accent
+                            SequentialAnimation on opacity {
+                                running: app.busy || app.checking || catalogWorker.running
+                                loops: Animation.Infinite
+                                NumberAnimation { to: 0.25; duration: 600; easing.type: Easing.InOutQuad }
+                                NumberAnimation { to: 1.0; duration: 600; easing.type: Easing.InOutQuad }
+                                onRunningChanged: { if (!running) statusDot.opacity = 1.0 }
+                            }
+                        }
                         UI.Label {
                             Layout.fillWidth: true
                             text: app.status.replace(/\n/g, " · ")

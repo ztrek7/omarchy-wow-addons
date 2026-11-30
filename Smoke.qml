@@ -87,6 +87,40 @@ App {
             app.checkUpdates(true)
             app.check(!app.checking, "demo mode never checks the network")
 
+            let banner = app.find(app.windowItem, "updateBanner")
+            let bannerLabel = app.find(app.windowItem, "updateBannerLabel")
+            let bannerCount = app.find(app.windowItem, "updateBannerCount")
+            let updateAll = app.find(app.windowItem, "updateAll")
+            let installUpdate = app.find(installed, "installUpdateButton")
+            let detailUpdateText = app.find(installed, "detailUpdateText")
+            app.check(banner && !banner.visible, "update banner hidden when idle")
+            app.check(!app.handleProgress("regular error output"), "non-progress stderr passes through")
+            let savedStatus = app.status
+            app.request = {action: "update", ids: ["wowi:9001", "local:TradeLedger"]}
+            app.updateProgress = {ids: ["wowi:9001", "local:TradeLedger"], currentId: "wowi:9001", currentName: "Quest Compass",
+                                  phase: "", downloaded: 0, size: 0, completed: 0, total: 2, done: {}}
+            app.check(banner.visible && bannerLabel.text === "Updating 1 of 2 · Quest Compass…", "update banner shows active addon: " + bannerLabel.text)
+            app.check(updateAll.text === "Updating 1/2…" && !updateAll.enabled, "update all button shows progress: " + updateAll.text)
+            app.check(installUpdate.text === "Updating…" && !installUpdate.enabled, "detail button shows updating: " + installUpdate.text)
+            app.check(detailUpdateText.text.indexOf("Downloading and installing") === 0, "detail text shows active update")
+            let compass = app.addons.find(a => a.id === "wowi:9001"), ledger = app.addons.find(a => a.id === "local:TradeLedger")
+            app.check(installed.badges(compass)[0].text === "Updating…", "active row badge shows Updating")
+            app.check(installed.badges(ledger)[0].text === "Update queued", "queued row badge shows Update queued")
+            app.check(app.browseView.actionText(app.catalog.find(e => e.name === "Quest Compass")) === "Updating…", "browse card shows Updating")
+            app.check(app.browseView.actionText(app.catalog.find(e => e.name === "Trade Ledger")) === "Queued", "browse card shows Queued")
+            app.check(app.updateFraction() < 0, "indeterminate progress before byte size or completion")
+            app.check(app.handleProgress('PROGRESS:{"event":"phase","id":"wowi:9001","name":"Quest Compass","phase":"downloading","downloaded":2621440,"size":5242880,"current":1,"total":2}'),
+                      "progress event handled")
+            app.check(bannerLabel.text.indexOf("2.5 MB / 5.0 MB") > 0 && app.updateFraction() > 0, "download progress updates banner and bar: " + bannerLabel.text)
+            app.handleProgress('PROGRESS:{"event":"done","id":"wowi:9001","name":"Quest Compass","ok":true,"completed":1,"total":2}')
+            app.handleProgress('PROGRESS:{"event":"start","id":"local:TradeLedger","name":"Trade Ledger","current":2,"total":2}')
+            app.check(updateAll.text === "Updating 2/2…" && bannerCount.visible && bannerCount.text === "1 done", "batch progress advances to second addon")
+            app.check(installed.badges(compass)[0].text === "Updated" && installed.badges(ledger)[0].text === "Updating…", "row badges track completed and active addons")
+            app.updateProgress = null
+            app.request = {}
+            app.status = savedStatus
+            app.check(!banner.visible && updateAll.text === "Update all (2)" && installUpdate.text === "Install update", "indicators reset after update")
+
             let browse = app.browseView
             let game = app.find(browse, "gameFilter"), hide = app.find(browse, "hideInstalled")
             let bsort = app.find(browse, "browseSort"), category = app.find(browse, "categoryFilter")
@@ -179,10 +213,19 @@ App {
             app.setup = era
 
             app.shot("installed", () => {
-                app.page = "browse"
-                Qt.callLater(() => app.shot("browse", () => {
-                    browse.openDetails(app.catalog.find(e => e.name === "Quest Compass"))
-                    detailsTimer.start()
+                app.request = {action: "update", ids: ["wowi:9001", "local:TradeLedger"]}
+                app.updateProgress = {ids: ["wowi:9001", "local:TradeLedger"], currentId: "wowi:9001", currentName: "Quest Compass",
+                                      phase: "downloading", downloaded: 2621440, size: 5242880, completed: 0, total: 2, done: {}}
+                app.status = app.updateSummary()
+                Qt.callLater(() => app.shot("updating", () => {
+                    app.updateProgress = null
+                    app.request = {}
+                    app.status = savedStatus
+                    app.page = "browse"
+                    Qt.callLater(() => app.shot("browse", () => {
+                        browse.openDetails(app.catalog.find(e => e.name === "Quest Compass"))
+                        detailsTimer.start()
+                    }))
                 }))
             })
         }
@@ -194,6 +237,11 @@ App {
             app.check(app.browseView.detailsOpen && app.browseView.info?.name === "Quest Compass", "details popup shows fetched details")
             app.browseView.closeDetails()
             app.page = "settings"
+            let nativeWindow = app.windowItem.Window.window
+            app.request = {action: "list"}
+            nativeWindow.close()
+            app.check(nativeWindow.visible, "closing while busy keeps the window visible")
+            app.request = {}
             Qt.callLater(() => app.shot("settings", () => { console.log("SMOKE PASSED"); Qt.quit() }))
         }
     }
