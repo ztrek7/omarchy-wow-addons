@@ -368,11 +368,11 @@ def curseforge_release(project, game, listed_updated=0, other_games=False):
 def archive_chunks(url):
     with open_response(url, accept="application/zip, application/octet-stream, */*", hosts=DOWNLOAD_HOSTS,
                        encoding="identity") as response:
-        while chunk := response.read(1024 * 1024):
+        while chunk := response.read(256 * 1024):
             yield chunk
 
 
-def download(url, destination, md5="", size=0):
+def download(url, destination, md5="", size=0, on_progress=None):
     destination = Path(destination)
     total = 0
     digest = hashlib.md5() if md5 else None
@@ -390,6 +390,8 @@ def download(url, destination, md5="", size=0):
                 partial.write(chunk)
                 if digest:
                     digest.update(chunk)
+                if on_progress:
+                    on_progress(total, size)
         if size and size != total:
             raise Problem("The download isn't the size CurseForge lists. Nothing was installed.")
         if digest and digest.hexdigest() != md5.lower():

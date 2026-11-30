@@ -86,9 +86,8 @@ Item {
         return seen
     }
     function actionText(e) {
-        let status = app.installStatus(e.key)
+        let status = app.installStatus(e.key) || app.updateStatus(app.installedRowFor(e))
         if (status) return status
-        if (app.busy && app.request.action === "update" && (app.request.ids || []).indexOf(app.installedRowFor(e)) >= 0) return "Updating…"
         return ({installed: "Installed", update: "Update", replace: "Install…", install: "Install"})[app.entryState(e)]
     }
     function canAct(e) {

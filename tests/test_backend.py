@@ -1,3 +1,4 @@
+import io
 import json
 from unittest.mock import patch
 import unittest
@@ -469,6 +470,35 @@ class Backend(FakeInstall):
         self.assertIn("Also installed LibThing, which Core requires.", message)
         rows = {a["id"]: a for a in self.call(action="list")["addons"]}
         self.assertEqual((rows["local:Core"]["state"], rows["local:Core"]["missing"]), ("enabled", []))
+
+    def test_update_reports_progress_on_stderr_when_requested(self):
+        v1 = make_zip({"Bar/Bar.toc": toc("Bar", Version="1")})
+        v2 = make_zip({"Bar/Bar.toc": toc("Bar", Version="2")})
+        details = {"id": "10", "name": "Bar", "version": "1", "updated": 1000, "download": "https://example.invalid/bar",
+                   "md5": "", "author": "someone"}
+        with patch.object(sources, "wowi_details", return_value=details), patch.object(sources, "archive_chunks", return_value=[v1]):
+            self.assertTrue(self.call(action="install", source="wowinterface", id="10")["ok"])
+        stderr = io.StringIO()
+        with patch("sys.stderr", stderr), \
+                patch.object(sources, "wowi_details", return_value=dict(details, version="2", updated=2000)), \
+                patch.object(sources, "archive_chunks", return_value=[v2]):
+            response = self.call(action="update", ids=["wowi:10", "local:Nope"], progress=True)
+        self.assertEqual([r["ok"] for r in response["results"]], [True, False])
+        lines = [line for line in stderr.getvalue().splitlines() if line]
+        self.assertTrue(all(line.startswith(backend.PROGRESS_PREFIX) for line in lines), lines)
+        events = [json.loads(line[len(backend.PROGRESS_PREFIX):]) for line in lines]
+        self.assertEqual([(e["event"], e["id"], e.get("phase")) for e in events[:2]],
+                         [("start", "wowi:10", None), ("phase", "wowi:10", "downloading")])
+        self.assertIn(("phase", "wowi:10", "installing"), [(e["event"], e["id"], e.get("phase")) for e in events])
+        done = [(e["id"], e["ok"], e["completed"], e["total"]) for e in events if e["event"] == "done"]
+        self.assertEqual(done, [("wowi:10", True, 1, 2), ("local:Nope", False, 2, 2)])
+
+    def test_update_progress_is_silent_unless_requested(self):
+        stderr = io.StringIO()
+        with patch("sys.stderr", stderr):
+            response = self.call(action="update", ids=["local:Nope"])
+        self.assertEqual([r["ok"] for r in response["results"]], [False])
+        self.assertEqual(stderr.getvalue(), "")
 
     def test_bad_location(self):
         data = self.call(action="install", location="nothing here")
