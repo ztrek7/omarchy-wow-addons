@@ -500,6 +500,64 @@ class Backend(FakeInstall):
         self.assertEqual([r["ok"] for r in response["results"]], [False])
         self.assertEqual(stderr.getvalue(), "")
 
+    def test_list_loads_local_addons_without_checking_for_updates(self):
+        make_addon(self.addons, "Auctionator", Version="339", **{"X-Website": "https://www.curseforge.com/wow/addons/auctionator"})
+        with patch.object(catalog, "refresh") as refresh, \
+                patch.object(sources, "curseforge_release") as cf, \
+                patch.object(sources, "wowi_details") as wowi:
+            data = self.call(action="list")
+        self.assertTrue(data["ok"])
+        self.assertEqual([a["name"] for a in data["addons"]], ["Auctionator"])
+        refresh.assert_not_called()
+        cf.assert_not_called()
+        wowi.assert_not_called()
+
+    def test_check_reports_progress_on_stderr_when_requested(self):
+        make_addon(self.addons, "Alpha", Version="1.0", **{"X-Curse-Project-ID": "100"})
+        make_addon(self.addons, "Beta", Version="2.0", **{"X-WoWI-ID": "200"})
+        make_addon(self.addons, "Gamma", Version="1.0", **{"X-Curse-Project-ID": "300"})
+        make_addon(self.addons, "Unlisted", Version="1.0", **{"X-WoWI-ID": "400"})
+        listed = self.listings(games={("curseforge", "100"): "1.15.7", ("wowinterface", "200"): "1.15.7", ("curseforge", "300"): "1.15.7"})
+        def cf_release(project, game, listed_updated=0, other_games=False):
+            if project == "100":
+                return self.curse("1.1", project="alpha")
+            raise sources.Problem("CFWidget timed out.")
+        stderr = io.StringIO()
+        with patch("sys.stderr", stderr), listed, \
+                patch.object(catalog, "source_entries", return_value=[{"id": "200", "version": "2.0", "updated": 1}]), \
+                patch.object(sources, "curseforge_release", side_effect=cf_release):
+            response = self.call(action="check", force=True, progress=True)
+        self.assertTrue(response["ok"])
+        self.assertEqual({k: v["state"] for k, v in response["checks"].items()},
+                         {"local:Alpha": "available", "local:Beta": "current", "local:Gamma": "error", "local:Unlisted": "unknown"})
+        lines = [line for line in stderr.getvalue().splitlines() if line]
+        self.assertTrue(all(line.startswith(backend.PROGRESS_PREFIX) for line in lines), lines)
+        events = [json.loads(line[len(backend.PROGRESS_PREFIX):]) for line in lines]
+        self.assertEqual(events[0], {"event": "catalog", "total": 4})
+        starts = [(e["id"], e["current"], e["total"]) for e in events if e["event"] == "start"]
+        done = [(e["id"], e["state"], e["completed"], e["total"]) for e in events if e["event"] == "done"]
+        self.assertEqual(starts, [("local:Alpha", 1, 4), ("local:Beta", 2, 4), ("local:Gamma", 3, 4), ("local:Unlisted", 4, 4)])
+        self.assertEqual(done, [("local:Alpha", "available", 1, 4), ("local:Beta", "current", 2, 4),
+                                ("local:Gamma", "error", 3, 4), ("local:Unlisted", "unknown", 4, 4)])
+
+    def test_check_progress_is_silent_unless_requested(self):
+        make_addon(self.addons, "Beta", Version="2.0", **{"X-WoWI-ID": "200"})
+        stderr = io.StringIO()
+        with patch("sys.stderr", stderr), self.listings(games={("wowinterface", "200"): "1.15.7"}), \
+                patch.object(catalog, "source_entries", return_value=[{"id": "200", "version": "2.0", "updated": 1}]):
+            response = self.call(action="check")
+        self.assertTrue(response["ok"])
+        self.assertEqual(stderr.getvalue(), "")
+
+    def test_check_progress_with_no_checkable_addons(self):
+        make_addon(self.addons, "NoSource", Version="1.0")
+        stderr = io.StringIO()
+        with patch("sys.stderr", stderr):
+            response = self.call(action="check", force=True, progress=True)
+        self.assertTrue(response["ok"])
+        self.assertEqual(response["checks"], {})
+        self.assertEqual(stderr.getvalue(), "")
+
     def test_bad_location(self):
         data = self.call(action="install", location="nothing here")
         self.assertFalse(data["ok"])

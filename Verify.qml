@@ -27,9 +27,14 @@ App {
         property int attempts: 0
         onTriggered: {
             attempts++
-            // Wait for the listing, the catalog, and the automatic update check.
-            if ((app.busy || !app.catalog.length || app.checking || !app.lastChecked) && attempts < 240) return
+            // Wait for the local addon listing and catalog.
+            if ((app.busy || !app.catalog.length) && attempts < 240) return
             stop()
+            if (app.checking || app.lastChecked) {
+                console.error("LIVE VERIFY FAILED: startup unexpectedly ran an automatic addon update check")
+                Qt.exit(1)
+                return
+            }
             if (app.failed || !app.game || !app.catalog.length) {
                 console.error("LIVE VERIFY FAILED: " + app.status + " · " + app.catalogMessage)
                 Qt.exit(1)

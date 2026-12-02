@@ -51,6 +51,10 @@ Scope {
     // Active update batch, updated live from backend.py progress events.
     property var updateProgress: null
     readonly property bool updating: !!updateProgress
+    // Active update check and its most recent outcome.
+    property var checkProgress: null
+    property var checkResult: null
+    readonly property bool checking: !!checkProgress || checkWorker.running
     readonly property bool busy: !!request.action || !!activeInstall || installQueue.length > 0
     readonly property bool canInstall: !!game && (!busy || !!activeInstall || installQueue.length > 0)
 
@@ -77,7 +81,8 @@ Scope {
         return owners
     }
 
-    function helper() { return decodeURIComponent(Qt.resolvedUrl("backend.py").toString().replace(/^file:\/\//, "")) }
+    property string helperPath: decodeURIComponent(Qt.resolvedUrl("backend.py").toString().replace(/^file:\/\//, ""))
+    function helper() { return helperPath }
     function gameLabel(g) {
         g = g === undefined ? game : g
         return g ? g.name + (g.version ? " " + g.version : "") : "No game found"
@@ -131,6 +136,7 @@ Scope {
             let ids = data.ids || []
             let firstId = ids[0] || ""
             let firstName = addons.find(a => a.id === firstId)?.name || ""
+            checkResult = null
             updateProgress = {
                 ids: ids.slice(), currentId: firstId, currentName: firstName,
                 phase: "", downloaded: 0, size: 0, completed: 0, total: ids.length, done: {}
@@ -147,16 +153,77 @@ Scope {
         worker.running = true
     }
     function refresh() { execute({action: "list"}) }
-    // Checks only read, so they run beside other work. force skips the catalog
-    // cache; automatic checks reuse a catalog up to an hour old.
+    // Manual checks refresh the catalog. Scheduled checks can use the recent cache.
     function checkUpdates(force) {
-        if (demo || checkWorker.running || !game) return
+        if (demo || checking || updating || !game) return
+        let checkable = addons.filter(a => (a.links || []).length > 0)
+        checkResult = null
+        checkProgress = {
+            currentId: "",
+            currentName: "",
+            phase: checkable.length ? "catalog" : "",
+            completed: 0,
+            total: checkable.length
+        }
         checkWorker.output = ""
-        checkWorker.auto = !force
+        checkWorker.errors = ""
         checkWorker.forGame = game.addons
-        if (force) status = "Checking for updates…"
-        checkWorker.command = ["python3", helper(), JSON.stringify({action: "check", force: !!force})]
+        if (!busy) {
+            failed = false
+            status = checkSummary()
+        }
+        checkWorker.command = ["python3", helper(), JSON.stringify({action: "check", force: force !== false, progress: true})]
         checkWorker.running = true
+    }
+    function checkStatus(id) {
+        if (!checkProgress || !id) return ""
+        return checkProgress.currentId === id ? "Checking…" : ""
+    }
+    function checkSummary() {
+        if (!checkProgress) return ""
+        let total = checkProgress.total || 0
+        if (checkProgress.phase === "catalog") {
+            return total > 0
+                ? "Checking " + total + (total === 1 ? " addon" : " addons") + " for updates · Refreshing catalog…"
+                : "Checking for updates · Refreshing catalog…"
+        }
+        if (!total) return "Checking for updates…"
+        if (checkProgress.completed >= total) return "Finishing update check…"
+        if (total === 1) return "Checking " + (checkProgress.currentName || "addon") + " for updates…"
+        let step = Math.min(total, checkProgress.completed + (checkProgress.currentId ? 1 : 0))
+        if (!step) return "Checking " + total + " addons for updates…"
+        return "Checking " + step + " of " + total + (checkProgress.currentName ? " · " + checkProgress.currentName : "") + "…"
+    }
+    function checkButtonText() {
+        if (!checkProgress || !checkProgress.total || checkProgress.total <= 1 || checkProgress.phase === "catalog") return "Checking…"
+        let step = Math.min(checkProgress.total, checkProgress.completed + (checkProgress.currentId ? 1 : 0))
+        return step > 0 ? "Checking " + step + "/" + checkProgress.total + "…" : "Checking…"
+    }
+    function checkFraction() {
+        if (!checkProgress || !checkProgress.total || checkProgress.phase === "catalog") return -1
+        let fraction = checkProgress.completed / checkProgress.total
+        return fraction > 0 ? Math.min(1, fraction) : -1
+    }
+    function handleCheckProgress(line) {
+        if (!line.startsWith("PROGRESS:")) return false
+        try {
+            let info = JSON.parse(line.slice(9))
+            if (!checkProgress) return true
+            let total = info.total !== undefined ? info.total : checkProgress.total
+            let completed = info.event === "done"
+                ? (info.completed !== undefined ? info.completed : checkProgress.completed + 1)
+                : checkProgress.completed
+            let phase = info.event === "catalog" ? "catalog" : info.event === "start" ? "addon" : checkProgress.phase
+            checkProgress = {
+                currentId: info.event === "done" ? "" : (info.id || checkProgress.currentId),
+                currentName: info.name || checkProgress.currentName,
+                phase: phase,
+                completed: completed,
+                total: total
+            }
+            if (!busy && (info.event === "catalog" || info.event === "start" || info.event === "done")) status = checkSummary()
+        } catch (e) {}
+        return true
     }
     function checkManager() {
         if (demo || checkingManager || restartNeeded || request.action === "updateManager") return
@@ -398,7 +465,7 @@ Scope {
                 installedView.markedIds = []
                 checks = {}
                 lastChecked = ""
-                autoChecked = false
+                checkResult = null
             } else {
                 let kept = {}
                 addons.forEach(a => { if (checks[a.id]) kept[a.id] = checks[a.id] })
@@ -408,10 +475,6 @@ Scope {
             if (!game) log("No World of Warcraft install found. Choose its folder in Settings.", true)
             else if (!followUp) status = addons.length + " addons in " + gameLabel() + " · " + enabledCount + " enabled"
             followUp = false
-            if (game && !autoChecked) {
-                autoChecked = true
-                Qt.callLater(() => checkUpdates(false))
-            }
             return
         }
         if (data.results) {
@@ -435,38 +498,58 @@ Scope {
         return true
     }
     property bool followUp: false
-    function finishCheck(data, auto) {
-        // The game was switched while this ran, so whatever it found (or failed at) is for the old one: check the new one.
-        if (checkWorker.forGame !== (game?.addons || "")) {
-            if (game) Qt.callLater(() => checkUpdates(!auto))
+    function finishCheck(data) {
+        let forGame = checkWorker.forGame
+        checkWorker.forGame = ""
+        checkProgress = null
+        // The game was switched while this ran, so discard the stale results without auto-checking the new game.
+        if (forGame && forGame !== (game?.addons || "")) {
+            checkResult = null
+            if (!busy && game) status = addons.length + " addons in " + gameLabel() + " · " + enabledCount + " enabled"
             return
         }
-        // The helper saw a different game than the window; the list refresh that follows a switch checks again.
-        if (data.ok && data.game !== game?.addons) return
-        if (!data.ok) { log("Couldn't check for updates. " + (data.error || ""), !auto); return }
-        checks = data.checks
+        if (data.ok && data.game && data.game !== game?.addons) {
+            checkResult = null
+            return
+        }
+        if (!data.ok) {
+            let message = "Couldn't check for updates. " + (data.error || "Try again.")
+            checkResult = {state: "error", message: message}
+            log(message, true)
+            return
+        }
+        checks = data.checks || {}
         lastChecked = new Date().toLocaleTimeString(Qt.locale(), Locale.ShortFormat)
-        let checked = Object.keys(data.checks)
-        let failures = checked.filter(k => data.checks[k].state === "error")
-        let unclear = checked.filter(k => data.checks[k].state === "unknown")
-        failures.forEach(k => log((addons.find(a => a.id === k)?.name || k) + " couldn't be checked. " + data.checks[k].message, true))
+        let checked = Object.keys(checks)
+        let failures = checked.filter(k => checks[k].state === "error")
+        let unclear = checked.filter(k => checks[k].state === "unknown")
+        let upToDate = checked.filter(k => checks[k].state === "current").length
+        failures.forEach(k => log((addons.find(a => a.id === k)?.name || k) + " couldn't be checked. " + checks[k].message, true))
         let count = updateIds.length
-        let summary = !checked.length ? "No addons with an update source to check."
+        let base = !checked.length ? "No addons with an update source to check."
             : count ? count + (count === 1 ? " update available" : " updates available")
-            : "All " + (checked.length - failures.length - unclear.length) + " checked addons are up to date"
-        // Automatic checks don't turn the status red; failures stay listed in Activity.
-        log(summary + (failures.length ? " · " + failures.length + " couldn't be checked (see Activity)" : "")
-            + (unclear.length ? " · " + unclear.length + " couldn't be compared (see each addon)" : ""), failures.length > 0 && !auto)
+            : upToDate && !failures.length && !unclear.length
+                ? (upToDate === 1 ? "1 checked addon is up to date" : "All " + upToDate + " checked addons are up to date")
+            : upToDate ? upToDate + (upToDate === 1 ? " addon is up to date" : " addons are up to date")
+            : failures.length ? failures.length + (failures.length === 1 ? " addon couldn't be checked (see Activity)" : " addons couldn't be checked (see Activity)")
+            : unclear.length + (unclear.length === 1 ? " addon couldn't be compared (see each addon)" : " addons couldn't be compared (see each addon)")
+        let parts = [base]
+        if (failures.length && (count || upToDate)) parts.push(failures.length + " couldn't be checked (see Activity)")
+        if (unclear.length && (count || upToDate || failures.length)) parts.push(unclear.length + " couldn't be compared (see each addon)")
+        let summary = parts.join(" · ")
+        let resultState = failures.length > 0 ? "error"
+            : !checked.length ? "empty"
+            : count > 0 ? "available"
+            : "current"
+        checkResult = {state: resultState, message: summary}
+        log(summary, failures.length > 0)
     }
-    property bool autoChecked: false
-    readonly property bool checking: checkWorker.running
 
     Component.onCompleted: {
         Quickshell.watchFiles = false
         if (demo) demoFile.path = Qt.resolvedUrl("tests/demo.json")
         else {
             refresh()
-            checkManager()
             loadCatalog(false)
             fetchLogos(true)  // Logos remembered from earlier sessions.
         }
@@ -498,23 +581,28 @@ Scope {
         }
         onLoadFailed: app.catalogMessage = "The saved catalog could not be opened. Use Refresh catalog."
     }
-    // Keep checking while the app stays open.
+    // Check for addon and manager updates after each six hours of uptime.
     Timer {
         interval: 6 * 3600 * 1000
         repeat: true
         running: !app.demo
-        onTriggered: { app.checkUpdates(false); app.checkManager() }
+        onTriggered: {
+            app.checkUpdates(false)
+            app.checkManager()
+        }
     }
     Process {
         id: checkWorker
         property string output: ""
-        property bool auto: false
+        property string errors: ""
         property string forGame: ""
         stdout: SplitParser { onRead: data => checkWorker.output += data + "\n" }
-        onExited: {
+        stderr: SplitParser { onRead: data => { if (!app.handleCheckProgress(data)) checkWorker.errors += data + "\n" } }
+        onExited: exitCode => {
             let data
-            try { data = JSON.parse(output) } catch (e) { data = {ok: false, error: "The update helper failed."} }
-            app.finishCheck(data, auto)
+            try { data = JSON.parse(output) }
+            catch (e) { data = {ok: false, error: errors.trim() || "The update helper failed (exit " + exitCode + ")."} }
+            app.finishCheck(data)
         }
     }
     Process {
@@ -694,7 +782,7 @@ Scope {
                         spacing: 10
                         UI.Label { text: ({installed: "Installed", browse: "Browse", activity: "Activity", settings: "Settings"})[app.page]; font.pixelSize: 28; font.weight: Font.DemiBold }
                         Item { Layout.fillWidth: true }
-                        UI.ActionButton { objectName: "checkButton"; visible: app.page === "installed"; text: checkWorker.running ? "Checking…" : "↻  Check updates"; enabled: !checkWorker.running && !!app.game; onClicked: app.checkUpdates(true) }
+                        UI.ActionButton { objectName: "checkButton"; visible: app.page === "installed"; text: app.checking ? app.checkButtonText() : "↻  Check updates"; enabled: !app.checking && !app.updating && !!app.game; onClicked: app.checkUpdates(true) }
                         UI.ActionButton {
                             objectName: "updateAll"
                             visible: app.page === "installed" && (app.updateIds.length > 0 || app.updating)
@@ -710,6 +798,78 @@ Scope {
                         UI.ActionButton { objectName: "addButton"; text: "+  Add addon"; primary: true; enabled: app.canInstall; onClicked: app.confirm("add", null) }
                     }
                     Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: UI.Theme.border }
+                    Rectangle {
+                        id: checkBanner
+                        objectName: "checkBanner"
+                        readonly property bool isError: !app.checking && app.checkResult?.state === "error"
+                        readonly property bool isAvailable: !app.checking && app.checkResult?.state === "available"
+                        visible: app.checking || (!!app.checkResult && !app.updating && app.page === "installed")
+                        Layout.fillWidth: true
+                        implicitHeight: checkBannerColumn.implicitHeight + 22
+                        radius: 10
+                        color: app.checking || isAvailable ? UI.Theme.selected
+                            : isError ? UI.Theme.mix(UI.Theme.background, UI.Theme.danger, 0.14)
+                            : UI.Theme.surface
+                        border.color: app.checking || isAvailable ? UI.Theme.accent
+                            : isError ? UI.Theme.danger
+                            : UI.Theme.border
+                        ColumnLayout {
+                            id: checkBannerColumn
+                            anchors.fill: parent
+                            anchors.margins: 11
+                            spacing: 8
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 10
+                                Rectangle {
+                                    id: checkPulse
+                                    implicitWidth: 8; implicitHeight: 8; radius: 4
+                                    color: checkBanner.isError ? UI.Theme.danger : UI.Theme.accent
+                                    SequentialAnimation on opacity {
+                                        running: checkBanner.visible && app.checking
+                                        loops: Animation.Infinite
+                                        NumberAnimation { to: 0.25; duration: 600; easing.type: Easing.InOutQuad }
+                                        NumberAnimation { to: 1.0; duration: 600; easing.type: Easing.InOutQuad }
+                                        onRunningChanged: { if (!running) checkPulse.opacity = 1.0 }
+                                    }
+                                }
+                                UI.Label {
+                                    objectName: "checkBannerLabel"
+                                    Layout.fillWidth: true
+                                    text: app.checking ? app.checkSummary() : (app.checkResult?.message || "")
+                                    color: checkBanner.isError ? UI.Theme.danger : UI.Theme.foreground
+                                    font.pixelSize: 13
+                                    font.weight: Font.Medium
+                                    elide: Text.ElideRight
+                                }
+                                UI.Label {
+                                    objectName: "checkBannerCount"
+                                    visible: app.checking && (app.checkProgress?.total || 0) > 1 && (app.checkProgress?.completed || 0) > 0
+                                    text: (app.checkProgress?.completed || 0) === (app.checkProgress?.total || 0)
+                                        ? (app.checkProgress?.completed || 0) + " of " + (app.checkProgress?.total || 0) + " checked"
+                                        : (app.checkProgress?.completed || 0) + " checked"
+                                    color: UI.Theme.muted
+                                    font.pixelSize: 11
+                                }
+                                UI.ActionButton {
+                                    objectName: "dismissCheckResult"
+                                    visible: !app.checking && !!app.checkResult
+                                    text: "Dismiss"
+                                    implicitHeight: 30
+                                    onClicked: app.checkResult = null
+                                }
+                            }
+                            UI.ProgressBar {
+                                objectName: "checkProgressBar"
+                                visible: app.checking
+                                Layout.fillWidth: true
+                                active: checkBanner.visible && app.checking
+                                readonly property real fraction: app.checkFraction()
+                                indeterminate: fraction < 0
+                                value: Math.max(0, fraction)
+                            }
+                        }
+                    }
                     Rectangle {
                         id: updateBanner
                         objectName: "updateBanner"
@@ -801,7 +961,7 @@ Scope {
                         Rectangle {
                             id: statusDot
                             implicitWidth: 6; implicitHeight: 6; radius: 3
-                            color: app.failed ? UI.Theme.danger : app.busy ? UI.Theme.warning : UI.Theme.accent
+                            color: app.failed ? UI.Theme.danger : (app.busy || app.checking) ? UI.Theme.warning : UI.Theme.accent
                             SequentialAnimation on opacity {
                                 running: app.busy || app.checking || catalogWorker.running
                                 loops: Animation.Infinite

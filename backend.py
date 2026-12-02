@@ -437,7 +437,10 @@ def check(request):
     state = library.load_state()
     rows = [r for r in library.list_addons(game, state) if r["links"]]
     records = {r["key"]: r for r in library.packages(state, game)}
+    progress = bool(request.get("progress"))
+    total = len(rows)
     if rows:
+        report_progress(progress, event="catalog", total=total)
         # Which game each site lists an addon for comes from the catalog, and WoWInterface's versions too.
         try:
             catalog.refresh(force=bool(request.get("force")), max_age=3600)
@@ -446,10 +449,12 @@ def check(request):
     index = other_sites(catalog.load_entries())
     wowi = {e["id"]: e for e in catalog.source_entries("wowinterface")}
     checks = {}
-    for row in rows:
+    for position, row in enumerate(rows, 1):
+        report_progress(progress, event="start", id=row["id"], name=row["name"], current=position, total=total)
         links = with_fallbacks(row, index, game)
         if not links:
             checks[row["id"]] = {"state": "unknown", "message": unlisted(row, game)}
+            report_progress(progress, event="done", id=row["id"], name=row["name"], state="unknown", completed=position, total=total)
             continue
         problems = []
         for link in links:
@@ -464,6 +469,7 @@ def check(request):
                 problems.append(f"{SOURCE_NAMES[link['source']]}: {error}")
         else:
             checks[row["id"]] = {"state": "error", "message": " ".join(problems)}
+        report_progress(progress, event="done", id=row["id"], name=row["name"], state=checks[row["id"]]["state"], completed=position, total=total)
     # The window may have switched games while this ran; this says which game the results are for.
     return {"checks": checks, "game": game["addons"]}
 

@@ -26,9 +26,11 @@ Open **WoW Addons** from the app launcher (**Super + Space**).
 2. Search or filter **Browse**, select an addon, and install it. The app also
    tries to install required addons from its supported sources. Keep clicking
    **Install** on other addons to queue them. The app installs them in order.
-3. Use **Installed** to update, disable, or remove addons. Updates are checked
-   when the app opens and every six hours while it stays open. To uninstall several
-   addons together, check their boxes, click **Remove selected**, and confirm.
+3. Use **Installed** to check for updates, update, disable, or remove addons.
+   Opening the app lists your addons. Click **Check updates** to see progress by addon,
+   or leave the app open for its scheduled six-hour check. To
+   uninstall several addons together, check their boxes, click **Remove selected**,
+   and confirm.
 
 ![Installed addons with their versions and status, and details for Questie](assets/installed.png)
 
@@ -55,8 +57,8 @@ See the [reference](docs/REFERENCE.md) for catalog behavior and stored files.
 
 ## Update the manager
 
-The manager checks for a new stable GitHub release at startup and every six
-hours. You can also use **Settings → Check for update**. When a newer release
+The manager checks for a new stable GitHub release every six hours while
+the app stays open. You can also use **Settings → Check for update**. When a newer release
 is available, choose **Update to…** in the installed app, then close and reopen
 WoW Addons from the launcher. Updating the manager preserves your addons and settings.
 
