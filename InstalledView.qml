@@ -51,13 +51,15 @@ Item {
         if (addon.missing.length) list.push({text: "Needs " + addon.missing.join(", "), ink: UI.Theme.danger})
         if (addon.requiresDisabled.length) list.push({text: "Needs " + addon.requiresDisabled.join(", ") + " on", ink: UI.Theme.danger})
         let updating = app.updateStatus(addon.id)
+        let checking = app.checkStatus(addon.id)
         let check = app.checks[addon.id]
         if (updating === "Updating…") list.push({text: "Updating…", ink: UI.Theme.accent})
         else if (updating === "Queued") list.push({text: "Update queued", ink: UI.Theme.muted})
         else if (updating === "Updated") list.push({text: "Updated", ink: UI.Theme.accent})
         else if (updating === "Update failed") list.push({text: "Update failed", ink: UI.Theme.danger})
+        else if (checking === "Checking…") list.push({text: "Checking…", ink: UI.Theme.accent})
         else if (check?.state === "available") list.push({text: "Update → " + check.latest, ink: UI.Theme.accent})
-        if (!updating && check?.state === "error") list.push({text: "Check failed", ink: UI.Theme.danger})
+        if (!updating && !checking && check?.state === "error") list.push({text: "Check failed", ink: UI.Theme.danger})
         if (!addon.loadable) list.push({text: "Not for this game", ink: UI.Theme.danger})
         else if (addon.outOfDate) list.push({text: "Out of date", ink: UI.Theme.warning})
         if (addon.state === "partial") list.push({text: "Partly disabled", ink: UI.Theme.muted})
@@ -84,7 +86,13 @@ Item {
                 danger: true
                 onClicked: root.app.confirmRemove(root.app.addons.filter(a => root.markedIds.includes(a.id)))
             }
-            UI.Label { visible: !root.markedIds.length && !!root.app.lastChecked; text: "Last checked " + root.app.lastChecked; color: UI.Theme.muted; font.pixelSize: 11 }
+            UI.Label {
+                objectName: "lastCheckedLabel"
+                visible: !root.markedIds.length && (root.app.checking || !!root.app.lastChecked)
+                text: root.app.checking ? "Checking for updates…" : "Last checked " + root.app.lastChecked
+                color: root.app.checking ? UI.Theme.accent : UI.Theme.muted
+                font.pixelSize: 11
+            }
         }
         RowLayout {
             Layout.fillWidth: true
@@ -125,7 +133,7 @@ Item {
                     height: 92
                     radius: 10
                     color: current ? UI.Theme.selected : rowMouse.containsMouse ? UI.Theme.hover : UI.Theme.surface
-                    border.color: activeFocus || current || root.app.updateStatus(modelData.id) === "Updating…" ? UI.Theme.accent : UI.Theme.border
+                    border.color: activeFocus || current || root.app.updateStatus(modelData.id) === "Updating…" || root.app.checkStatus(modelData.id) === "Checking…" ? UI.Theme.accent : UI.Theme.border
                     opacity: modelData.state === "disabled" ? 0.72 : 1
                     MouseArea { id: rowMouse; anchors.fill: parent; hoverEnabled: true; onClicked: root.selectedId = row.modelData.id }
                     RowLayout {
@@ -220,6 +228,7 @@ Item {
                         readonly property var addon: root.selected
                         readonly property var check: addon ? root.app.checks[addon.id] : null
                         readonly property string updateState: addon ? root.app.updateStatus(addon.id) : ""
+                        readonly property string checkState: addon ? root.app.checkStatus(addon.id) : ""
                         id: detail
                         UI.Label { text: "ADDON DETAILS"; color: UI.Theme.muted; font.pixelSize: 9; font.letterSpacing: 1.5 }
                         RowLayout {
@@ -329,13 +338,14 @@ Item {
                                 : detail.updateState === "Update failed" ? "The update failed. See Activity for details."
                                 : detail.addon.source === "file" ? "Installed from a .zip, so it isn't checked. Install a newer .zip to update it."
                                 : !detail.addon.links.length ? "Its files don't say where it's published on CurseForge or WoWInterface, so it isn't checked. Reinstall it from Browse to get updates."
+                                : detail.checkState === "Checking…" || (root.app.checking && !detail.check) ? "Checking for updates…"
                                 : detail.check?.state === "available" ? "Version " + detail.check.latest + " is available from " + root.app.sourceName(detail.check.source) + "."
                                 : detail.check?.state === "current" ? "Up to date with " + root.app.sourceName(detail.check.source) + " (" + detail.check.latest + ")."
                                 : detail.check?.state === "error" ? "Couldn't check. " + detail.check.message
                                 : detail.check?.state === "unknown" ? detail.check.message
                                 : "Not checked yet."
-                            color: detail.updateState === "Update failed" || detail.check?.state === "error" ? UI.Theme.danger
-                                : detail.updateState === "Updating…" || detail.updateState === "Updated" || detail.check?.state === "available" ? UI.Theme.accent
+                            color: detail.updateState === "Update failed" || (!detail.checkState && detail.check?.state === "error") ? UI.Theme.danger
+                                : detail.updateState === "Updating…" || detail.updateState === "Updated" || detail.checkState === "Checking…" || (root.app.checking && !detail.check && detail.addon?.links.length > 0 && detail.addon?.source !== "file") || detail.check?.state === "available" ? UI.Theme.accent
                                 : UI.Theme.muted
                             font.pixelSize: 12; wrapMode: Text.WordWrap
                         }

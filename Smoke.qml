@@ -87,6 +87,82 @@ App {
             app.checkUpdates(true)
             app.check(!app.checking, "demo mode never checks the network")
 
+            let checkButton = app.find(app.windowItem, "checkButton")
+            let checkBanner = app.find(app.windowItem, "checkBanner")
+            let checkBannerLabel = app.find(app.windowItem, "checkBannerLabel")
+            let checkBannerCount = app.find(app.windowItem, "checkBannerCount")
+            let checkProgressBar = app.find(app.windowItem, "checkProgressBar")
+            let dismissCheck = app.find(app.windowItem, "dismissCheckResult")
+            let lastCheckedLabel = app.find(installed, "lastCheckedLabel")
+            app.check(checkButton && checkBanner && checkBannerLabel && checkProgressBar && dismissCheck, "check indicator controls exist")
+            app.check(!checkBanner.visible && checkButton.enabled && checkButton.text === "↻  Check updates", "check banner hidden and button ready when idle")
+            app.check(!app.handleCheckProgress("regular stderr line"), "non-progress check stderr passes through")
+
+            let savedChecks = app.checks
+            let savedLastChecked = app.lastChecked
+            let savedEvents = app.events
+            let savedFailed = app.failed
+            let savedCheckStatus = app.status
+            let compassRow = app.addons.find(a => a.id === "wowi:9001"), ledgerRow = app.addons.find(a => a.id === "local:TradeLedger")
+            app.checkProgress = {currentId: "", currentName: "", phase: "catalog", completed: 0, total: 2}
+            app.check(app.checking && checkBanner.visible && checkProgressBar.visible && !checkButton.enabled, "checking banner and progress bar visible immediately")
+            app.check(checkBannerLabel.text.indexOf("Refreshing catalog") > 0 && app.checkFraction() < 0, "catalog phase shows indeterminate progress: " + checkBannerLabel.text)
+            app.check(lastCheckedLabel.visible && lastCheckedLabel.text === "Checking for updates…", "header label shows checking")
+            app.check(app.handleCheckProgress('PROGRESS:{"event":"start","id":"wowi:9001","name":"Quest Compass","current":1,"total":2}'), "check start progress handled")
+            app.check(checkBannerLabel.text === "Checking 1 of 2 · Quest Compass…" && checkButton.text === "Checking 1/2…", "check progress shows active addon: " + checkBannerLabel.text)
+            app.check(installed.badges(compassRow)[0].text === "Checking…", "active row shows Checking badge")
+            app.check(app.find(installed, "detailUpdateText").text === "Checking for updates…", "detail panel shows Checking text")
+            app.handleCheckProgress('PROGRESS:{"event":"done","id":"wowi:9001","name":"Quest Compass","state":"available","completed":1,"total":2}')
+            app.handleCheckProgress('PROGRESS:{"event":"start","id":"local:TradeLedger","name":"Trade Ledger","current":2,"total":2}')
+            app.check(app.checkFraction() === 0.5 && checkBannerCount.visible && checkBannerCount.text === "1 checked" && checkButton.text === "Checking 2/2…",
+                      "check progress advances across addons: " + checkBannerCount.text)
+            app.check(installed.badges(ledgerRow)[0].text === "Checking…", "second row shows Checking badge")
+
+            // Updates found outcome
+            app.finishCheck({ok: true, game: app.game.addons, checks: {"wowi:9001": {state: "available", latest: "2.4.1", source: "wowinterface"},
+                                                                        "local:TradeLedger": {state: "current", latest: "3.1.0", source: "curseforge"}}})
+            app.check(!app.checking && checkBanner.visible && !checkProgressBar.visible && checkBanner.isAvailable && !checkBanner.isError, "updates-found outcome transitions cleanly")
+            app.check(checkBannerLabel.text === "1 update available" && checkButton.enabled && checkButton.text === "↻  Check updates" && !!app.lastChecked && !app.failed,
+                      "updates-found summary and button reset: " + checkBannerLabel.text)
+            dismissCheck.clicked()
+            app.check(!checkBanner.visible && !app.checkResult, "dismiss hides check outcome banner")
+
+            // Up-to-date (no updates) outcome
+            app.checkProgress = {currentId: "local:TradeLedger", currentName: "Trade Ledger", phase: "addon", completed: 1, total: 2}
+            app.finishCheck({ok: true, game: app.game.addons, checks: {"wowi:9001": {state: "current", latest: "2.4.0", source: "wowinterface"},
+                                                                        "local:TradeLedger": {state: "current", latest: "3.1.0", source: "curseforge"}}})
+            app.check(!app.checking && checkBanner.visible && !checkProgressBar.visible && !checkBanner.isError && !app.failed, "up-to-date outcome clears checking state")
+            app.check(checkBannerLabel.text === "All 2 checked addons are up to date", "up-to-date message: " + checkBannerLabel.text)
+
+            // No checkable addons outcome
+            app.checkProgress = {currentId: "", currentName: "", phase: "", completed: 0, total: 0}
+            app.finishCheck({ok: true, game: app.game.addons, checks: {}})
+            app.check(!app.checking && checkBanner.visible && !checkProgressBar.visible && !checkBanner.isError && !app.failed, "empty check clears checking state")
+            app.check(checkBannerLabel.text === "No addons with an update source to check.", "empty check message: " + checkBannerLabel.text)
+
+            // Partial failure and top-level failure outcomes
+            app.checkProgress = {currentId: "local:TradeLedger", currentName: "Trade Ledger", phase: "addon", completed: 1, total: 2}
+            app.finishCheck({ok: true, game: app.game.addons, checks: {"wowi:9001": {state: "available", latest: "2.4.1", source: "wowinterface"},
+                                                                        "local:TradeLedger": {state: "error", message: "CurseForge: timed out"}}})
+            app.check(!app.checking && checkBanner.visible && !checkProgressBar.visible && checkBanner.isError && app.failed, "partial failure shows error banner without getting stuck")
+            app.check(checkBannerLabel.text === "1 update available · 1 couldn't be checked (see Activity)", "partial failure message: " + checkBannerLabel.text)
+
+            app.checkProgress = {currentId: "wowi:9001", currentName: "Quest Compass", phase: "addon", completed: 0, total: 1}
+            app.finishCheck({ok: false, error: "Network unreachable."})
+            app.check(!app.checking && checkBanner.visible && !checkProgressBar.visible && checkBanner.isError && app.failed && checkButton.enabled,
+                      "top-level failure clears checking state and shows error")
+            app.check(checkBannerLabel.text === "Couldn't check for updates. Network unreachable.", "top-level error message: " + checkBannerLabel.text)
+
+            // Restore fixture state for remaining smoke checks
+            app.checkProgress = null
+            app.checkResult = null
+            app.checks = savedChecks
+            app.lastChecked = savedLastChecked
+            app.events = savedEvents
+            app.failed = savedFailed
+            app.status = savedCheckStatus
+            app.check(!checkBanner.visible, "check banner hidden after reset")
+
             let banner = app.find(app.windowItem, "updateBanner")
             let bannerLabel = app.find(app.windowItem, "updateBannerLabel")
             let bannerCount = app.find(app.windowItem, "updateBannerCount")
