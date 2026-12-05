@@ -15,6 +15,7 @@ import catalog  # noqa: E402
 import manager_update  # noqa: E402
 import library  # noqa: E402
 from library import Problem  # noqa: E402
+import release_notes  # noqa: E402
 import sources  # noqa: E402
 import wowdir  # noqa: E402
 
@@ -160,7 +161,7 @@ def report_progress(enabled, **event):
         sys.stderr.flush()
 
 
-def install_one(request, game, state, replaces=None, installed=None, other_games=False, on_progress=None):
+def install_one(request, game, state, replaces=None, installed=None, other_games=False, on_progress=None, offer=None):
     """Install one addon. Returns (message, record key).
 
     replaces is the installed addon's id when this takes it over. installed is
@@ -168,6 +169,8 @@ def install_one(request, game, state, replaces=None, installed=None, other_games
     other_games is as in curseforge_release.
     """
     record, fetch = resolve_source(request, game, other_games)
+    if offer and not matches_offer(record, offer):
+        raise Problem("The offered file changed. Check for updates again before installing.")
     newer = is_newer(record["source"], record, *installed) if installed else True
     if not newer:
         latest, current = record.get("version") or "no version", installed[0]["version"] or "unknown"
@@ -381,16 +384,41 @@ def is_newer(source, latest, row, record):
 
 
 def newest(link, row, record, game, wowi):
-    """(latest version, whether it's newer than the installed copy, per is_newer) from one source."""
+    """(latest file metadata, whether it's newer than the installed copy) from one source."""
     source, ident = link["source"], link["id"]
     if source == "wowinterface":
         entry = wowi.get(ident)
         if not entry:
             raise Problem("not listed in the WoWInterface catalog.")
-        return entry["version"], is_newer(source, entry, row, record)
+        return entry, is_newer(source, entry, row, record)
     own = record if (record or {}).get("source") == source else {}
     release = curseforge_release(own.get("projectId") or ident, game, other_games=bool(own.get("otherGame")))
-    return release["version"], is_newer(source, release, row, record)
+    return release, is_newer(source, release, row, record)
+
+
+def file_revision(source):
+    return "fileId" if source == "curseforge" else "updated"
+
+
+def update_offer(link, file, row, record, game):
+    source = link["source"]
+    ident = str(file.get("project") or link["id"])
+    project = str(file.get("projectId") or "")
+    own = record if (record or {}).get("source") == source else {}
+    same_project = (project and project == str(own.get("projectId"))) or ident == str(own.get("sourceId"))
+    offer = {"source": source, "id": ident, "projectId": project, "version": file["version"],
+             "revision": file.get(file_revision(source), 0), "flavour": game.get("flavour") if not file.get("otherGame") else None,
+             "installedVersion": (own.get("version") if same_project else None) or row["tocVersion"],
+             "installedRevision": own.get(file_revision(source), 0) if same_project else 0}
+    return dict(offer, url=release_notes.source_url(offer))
+
+
+def matches_offer(record, offer):
+    source = offer["source"]
+    same_project = (str(record.get("projectId")) == offer["projectId"] if offer.get("projectId")
+                    else str(record.get("sourceId")) == offer["id"])
+    return (record["source"] == source and same_project and record.get("version") == offer["version"]
+            and record.get(file_revision(source), 0) == offer["revision"])
 
 
 def other_sites(entries):
@@ -459,8 +487,12 @@ def check(request):
         problems = []
         for link in links:
             try:
-                latest, newer = newest(link, row, records.get(row["id"]), game, wowi)
+                record = records.get(row["id"])
+                file, newer = newest(link, row, record, game, wowi)
+                latest = file["version"]
                 checks[row["id"]] = {"state": {True: "available", False: "current"}.get(newer, "unknown"), "latest": latest, "source": link["source"]}
+                if newer:
+                    checks[row["id"]]["offer"] = update_offer(link, file, row, record, game)
                 if newer is None:
                     checks[row["id"]]["message"] = (f"{SOURCE_NAMES[link['source']]} has {latest}, but it isn't clear whether that's newer than "
                                                     f"yours ({row['version'] or 'no version'}), so it isn't offered as an update.")
@@ -475,12 +507,13 @@ def check(request):
 
 
 def update(request):
-    _, game = current_game()
+    _, game = current_game(request.get("game"))
     state = library.load_state()
     rows = {r["id"]: r for r in library.list_addons(game, state)}
     records = {r["key"]: r for r in library.packages(state, game)}
     index = other_sites(catalog.load_entries())
     preferred = request.get("sources") or {}
+    offers = request.get("offers") or {}
     ids = list(request.get("ids", []))
     progress = bool(request.get("progress"))
     total = len(ids)
@@ -495,8 +528,13 @@ def update(request):
             continue
         # Start with the source whose check found the update.
         links = sorted(with_fallbacks(row, index, game), key=lambda link: link["source"] != preferred.get(key))
+        offer = offers.get(key)
+        if offer:
+            # A checked update must not silently install a different file or site's copy.
+            links = [link for link in links if link["source"] == offer["source"]]
         if not links:
-            results.append({"id": key, "ok": False, "message": unlisted(row, game)})
+            message = f"{name}: the offered source is no longer available. Check for updates again." if offer else unlisted(row, game)
+            results.append({"id": key, "ok": False, "message": message})
             report_progress(progress, event="done", id=key, name=name, ok=False, completed=position, total=total)
             continue
         last_sent = 0.0
@@ -515,19 +553,21 @@ def update(request):
                 record = records.get(key) or {}
                 message, new_key = install_one({"source": link["source"], "id": link["id"]}, game, state, replaces=key,
                                                installed=(row, records.get(key)), other_games=bool(record.get("otherGame")),
-                                               on_progress=on_phase if progress else None)
+                                               on_progress=on_phase if progress else None, offer=offer)
                 results.append({"id": key, "ok": True, "message": " ".join([message] + add_requirements(game, state, [new_key]))})
                 break
             except Problem as error:
                 problems.append(f"{SOURCE_NAMES[link['source']]}: {error}")
         else:
-            results.append({"id": key, "ok": False, "message": f"{row['name']}: {' '.join(problems)}"})
+            advice = " Check for updates again to see what is available." if offer else ""
+            results.append({"id": key, "ok": False, "message": f"{row['name']}: {' '.join(problems)}{advice}"})
         report_progress(progress, event="done", id=key, name=name, ok=results[-1]["ok"], completed=position, total=total)
     return {"results": results}
 
 
 ACTIONS = {"checkManager": lambda request: manager_update.check(),
            "updateManager": lambda request: manager_update.apply(request["version"]),
+           "releaseNotes": lambda request: {"notes": release_notes.preview(request["offer"])},
            "list": overview, "configure": configure, "enable": toggle, "disable": toggle, "remove": remove,
            "catalog": browse_catalog, "details": details, "logos": logos, "install": install, "requirements": requirements, "check": check, "update": update}
 

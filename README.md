@@ -28,7 +28,9 @@ Open **WoW Addons** from the app launcher (**Super + Space**).
    **Install** on other addons to queue them. The app installs them in order.
 3. Use **Installed** to check for updates, update, disable, or remove addons.
    Opening the app lists your addons. Click **Check updates** to see progress by addon,
-   or leave the app open for its scheduled six-hour check. To
+   or leave the app open for its scheduled six-hour check. Select an addon with an update
+   and open **What changed?** for highlights and a link to the source. Some releases may
+   not have usable notes. If the offered file changes before you install, check again. To
    uninstall several addons together, check their boxes, click **Remove selected**,
    and confirm.
 

@@ -71,10 +71,12 @@ class Backend(FakeInstall):
         self.assertEqual(self.call(action="list")["addons"][0]["id"], "wowi:10")
         with patch.object(catalog, "refresh"), patch.object(catalog, "source_entries", return_value=[{"id": "10", "version": "2", "updated": 2000}]):
             checks = self.call(action="check")["checks"]
-        self.assertEqual(checks["wowi:10"], {"state": "available", "latest": "2", "source": "wowinterface"})
+        offer = checks["wowi:10"]["offer"]
+        self.assertEqual((checks["wowi:10"]["state"], offer["source"], offer["revision"], offer["installedRevision"]),
+                         ("available", "wowinterface", 2000, 1000))
         with patch.object(sources, "wowi_details", return_value=dict(details, version="2", updated=2000)), \
                 patch.object(sources, "archive_chunks", return_value=[v2]):
-            results = self.call(action="update", ids=["wowi:10", "local:Nope"])["results"]
+            results = self.call(action="update", ids=["wowi:10", "local:Nope"], offers={"wowi:10": offer})["results"]
         self.assertEqual([r["ok"] for r in results], [True, False])
         addon = self.call(action="list")["addons"][0]
         self.assertEqual((addon["version"], addon["tocVersion"]), ("2", "2"))
@@ -146,7 +148,8 @@ class Backend(FakeInstall):
         with patch.object(catalog, "refresh", side_effect=sources.Problem("offline")), patch.object(catalog, "source_entries", return_value=[]), \
                 patch.object(sources, "curseforge_release", return_value=self.curse("v3")):
             check = self.call(action="check")["checks"]["local:Boss"]
-        self.assertEqual(check, {"state": "available", "latest": "v3", "source": "curseforge"})
+        self.assertEqual((check["state"], check["latest"], check["source"]), ("available", "v3", "curseforge"))
+        self.assertEqual((check["offer"]["revision"], check["offer"]["installedVersion"]), (8939586, "v2"))
         with patch.object(catalog, "refresh"), patch.object(catalog, "source_entries", return_value=[]), \
                 patch.object(sources, "curseforge_release", side_effect=sources.Problem("timed out")):
             check = self.call(action="check")["checks"]["local:Boss"]
@@ -241,8 +244,29 @@ class Backend(FakeInstall):
                 patch.object(catalog, "source_entries", return_value=[{"id": "8814", "version": "12.1.1", "updated": 5}]), \
                 self.listings(games={("wowinterface", "8814"): "1.15.7"}):
             check = self.call(action="check")["checks"]["curseforge:deadly-boss-mods"]
-        # Compared with the installed version, not the CurseForge record.
-        self.assertEqual(check, {"state": "available", "latest": "12.1.1", "source": "wowinterface"})
+        # The preview uses the site that answered, not the CurseForge install record.
+        self.assertEqual((check["state"], check["latest"], check["source"]), ("available", "12.1.1", "wowinterface"))
+        with patch.object(sources, "fetch_json", return_value=[{"UIVersion": "12.1.1", "UIDate": 5,
+                "UIChangeLog": "12.1.1\n- Fixed raid timers freezing on pull.\n12.1.0\n- Added old settings."}]) as fetch:
+            preview = self.call(action="releaseNotes", offer=check["offer"])["notes"]
+        fetch.assert_called_once()
+        self.assertIn("/filedetails/8814.json", fetch.call_args.args[0])
+        self.assertEqual(preview["bullets"], ["Fixed raid timers freezing on pull."])
+
+    def test_checked_update_does_not_install_a_different_file(self):
+        make_addon(self.addons, "Boss", Version="1", **{"X-Curse-Project-ID": "2382", "X-WoWI-ID": "77"})
+        _, wowi = self.boss_on_both_sites("2")
+        with self.listings(games={("curseforge", "2382"): "1.15.7", ("wowinterface", "77"): "1.15.7"}), \
+                patch.object(catalog, "source_entries", return_value=[]), patch.object(catalog, "refresh"), \
+                patch.object(sources, "curseforge_release", side_effect=[self.curse("2", 202, project="boss"), self.curse("2", 203, project="boss")]), \
+                patch.object(sources, "wowi_details", return_value=wowi) as alternate, patch.object(sources, "archive_chunks") as download:
+            check = self.call(action="check")["checks"]["local:Boss"]
+            update = self.call(action="update", ids=["local:Boss"], offers={"local:Boss": check["offer"]})["results"][0]
+            self.assertFalse(update["ok"])
+            self.assertIn("offered file changed", update["message"])
+            alternate.assert_not_called()
+            download.assert_not_called()
+        self.assertEqual(self.call(action="list")["addons"][0]["version"], "1")
 
     def test_pasted_link_falls_back_to_the_other_site(self):
         data = make_zip({"DBM-Core/DBM-Core.toc": toc("DBM")})

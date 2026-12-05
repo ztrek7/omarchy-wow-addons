@@ -13,6 +13,18 @@ Item {
     }
     property string selectedId: ""
     readonly property var selected: app.addons.find(a => a.id === selectedId) || null
+    readonly property var selectedOffer: app.checks[selectedId]?.offer || null
+    readonly property string offerKey: selectedOffer ? JSON.stringify([app.game?.addons, selectedId, selectedOffer]) : ""
+    onOfferKeyChanged: closeNotes()
+    function closeNotes() {
+        if (!notes.visible) return false
+        notes.close()
+        return true
+    }
+    Connections {
+        target: root.app
+        function onPageChanged() { if (root.app.page !== "installed") root.closeNotes() }
+    }
     readonly property var results: {
         let term = search.text.toLowerCase().trim()
         let status = statusFilter.currentIndex, origin = sourceFilter.currentIndex
@@ -264,6 +276,15 @@ Item {
                             }
                         }
                         UI.Label { visible: !!detail.addon?.notes; Layout.fillWidth: true; text: detail.addon?.notes || ""; wrapMode: Text.WordWrap; font.pixelSize: 12; color: UI.Theme.muted; lineHeight: 1.4 }
+                        UI.ActionButton {
+                            objectName: "whatChangedButton"
+                            visible: !!root.selectedOffer && !detail.updateState
+                            text: "What changed?"
+                            onClicked: {
+                                root.app.loadNotes(root.selectedId, root.selectedOffer)
+                                notes.open()
+                            }
+                        }
                         Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: UI.Theme.border }
                         Repeater {
                             model: detail.addon ? [
@@ -378,6 +399,91 @@ Item {
                             onClicked: root.app.confirmRemove([detail.addon])
                         }
                     }
+                }
+            }
+        }
+    }
+
+    Popup {
+        id: notes
+        objectName: "whatChangedPopup"
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(parent.width - 48, 600)
+        height: Math.min(parent.height - 48, 460)
+        modal: true
+        focus: true
+        padding: 24
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        onClosed: root.app.clearNotes()
+        Overlay.modal: Rectangle { color: UI.Theme.scrim }
+        background: Rectangle { color: UI.Theme.background; border.color: UI.Theme.border; radius: 14 }
+        contentItem: ColumnLayout {
+            objectName: "notesBody"
+            spacing: 14
+            UI.Label { text: "WHAT CHANGED"; color: UI.Theme.muted; font.pixelSize: 10; font.letterSpacing: 1.5 }
+            UI.Label {
+                Layout.fillWidth: true
+                text: root.selected?.name || ""
+                font.pixelSize: 23; font.weight: Font.DemiBold; elide: Text.ElideRight
+            }
+            UI.Label {
+                objectName: "notesVersion"
+                Layout.fillWidth: true
+                text: root.selectedOffer ? (root.selectedOffer.installedVersion || "Unknown version") + "  →  " + root.selectedOffer.version
+                                           + "  ·  " + root.app.sourceName(root.selectedOffer.source) : ""
+                textFormat: Text.PlainText; color: UI.Theme.muted; wrapMode: Text.Wrap
+            }
+            Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: UI.Theme.border }
+            ScrollView {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                contentWidth: availableWidth
+                ColumnLayout {
+                    width: parent.width
+                    spacing: 12
+                    Repeater {
+                        model: notes.visible ? root.app.notesResult?.bullets || [] : []
+                        delegate: RowLayout {
+                            id: bullet
+                            required property string modelData
+                            Layout.fillWidth: true
+                            UI.Label { text: "•"; color: UI.Theme.accent; Layout.alignment: Qt.AlignTop }
+                            UI.Label {
+                                objectName: "notesBullet"
+                                Layout.fillWidth: true
+                                text: bullet.modelData
+                                textFormat: Text.PlainText; wrapMode: Text.Wrap; font.pixelSize: 14; lineHeight: 1.25
+                            }
+                        }
+                    }
+                    UI.Label {
+                        objectName: "notesMessage"
+                        Layout.fillWidth: true
+                        visible: !!text
+                        text: root.app.notesResult ? root.app.notesResult.message || "" : "Loading release notes…"
+                        textFormat: Text.PlainText; color: UI.Theme.muted; wrapMode: Text.Wrap; font.pixelSize: 13
+                    }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                UI.ActionButton {
+                    readonly property string url: root.app.notesResult?.url || root.selectedOffer?.url || ""
+                    objectName: "notesSource"
+                    visible: url.startsWith("https://")
+                    text: "Release notes ↗"
+                    onClicked: Qt.openUrlExternally(url)
+                }
+                Item { Layout.fillWidth: true }
+                UI.ActionButton { objectName: "closeNotes"; text: "Close"; onClicked: notes.close() }
+                UI.ActionButton {
+                    objectName: "notesInstall"
+                    text: "Install update"
+                    primary: true
+                    enabled: !!root.selectedOffer && !root.app.busy && !root.app.checking
+                    onClicked: { notes.close(); root.app.update([root.selectedId]) }
                 }
             }
         }
