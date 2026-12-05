@@ -17,6 +17,9 @@ Scope {
     readonly property var game: setup.flavor || null
     property var addons: []
     property var checks: ({})
+    property var demoNotes: ({})
+    property var notesRequest: null
+    property var notesResult: null
     property bool gameRunning: false
     property var downloads: []
     property var managerRelease: ({})
@@ -237,9 +240,27 @@ Scope {
     }
     function update(ids) {
         if (!ids || !ids.length) return
-        let preferred = {}
-        ids.forEach(id => { if (checks[id]?.source) preferred[id] = checks[id].source })
-        execute({action: "update", ids: ids, sources: preferred, progress: true})
+        let offers = {}
+        ids.forEach(id => { if (checks[id]?.offer) offers[id] = checks[id].offer })
+        execute({action: "update", ids: ids, offers: offers, game: game?.addons, progress: true})
+    }
+    function loadNotes(id, offer) {
+        notesResult = demo ? demoNotes[id] || {message: "No release notes in the preview."} : null
+        notesRequest = demo ? null : {id: id, offer: offer}
+        startNotes()
+    }
+    function clearNotes() {
+        notesRequest = null
+        notesResult = null
+        if (notesWorker.running) notesWorker.running = false
+    }
+    function startNotes() {
+        if (!notesRequest || notesResult || notesWorker.pending) return
+        notesWorker.pending = notesRequest
+        notesWorker.output = ""
+        notesWorker.command = ["python3", helper(), JSON.stringify({action: "releaseNotes", offer: notesRequest.offer})]
+        notesWorker.running = true
+        notesDeadline.restart()
     }
     function updateStatus(id) {
         if (!updateProgress || !id || updateProgress.ids.indexOf(id) < 0) return ""
@@ -561,6 +582,7 @@ Scope {
             app.setup = data.setup
             app.addons = data.addons
             app.checks = data.checks
+            app.demoNotes = data.releaseNotes || {}
             app.catalog = data.catalog
             app.details = data.details
             app.catalogInfo = data.catalogInfo
@@ -603,6 +625,32 @@ Scope {
             try { data = JSON.parse(output) }
             catch (e) { data = {ok: false, error: errors.trim() || "The update helper failed (exit " + exitCode + ")."} }
             app.finishCheck(data)
+        }
+    }
+    // Notes never make the app busy or delay an update check.
+    Timer {
+        id: notesDeadline
+        interval: 18000
+        onTriggered: {
+            if (notesWorker.pending && notesWorker.pending === app.notesRequest)
+                app.notesResult = {message: "Release notes took too long to load. Try again or open the source page."}
+            notesWorker.running = false
+        }
+    }
+    Process {
+        id: notesWorker
+        property var pending: null
+        property string output: ""
+        stdout: SplitParser { onRead: data => notesWorker.output += data + "\n" }
+        onExited: {
+            notesDeadline.stop()
+            if (pending && pending === app.notesRequest && !app.notesResult) {
+                let data
+                try { data = JSON.parse(output) } catch (e) { data = {} }
+                app.notesResult = data.notes || {message: "Couldn’t load release notes. Try again or open the source page."}
+            }
+            pending = null
+            Qt.callLater(app.startNotes)
         }
     }
     Process {
@@ -710,7 +758,8 @@ Scope {
         Shortcut {
             sequence: "Escape"
             onActivated: {
-                if (browseView.detailsOpen) browseView.closeDetails()
+                if (installedView.closeNotes()) return
+                else if (browseView.detailsOpen) browseView.closeDetails()
                 else if (dialog.opened) dialog.close()
                 else if (app.page === "browse" && browseView.clearSearch()) return
                 else if (app.page === "installed" && installedView.clearSearch()) return

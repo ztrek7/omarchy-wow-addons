@@ -271,7 +271,8 @@
   "wowi:9001": {
    "state": "available",
    "latest": "2.5.0",
-   "source": "wowinterface"
+   "source": "wowinterface",
+   "offer": {"source": "wowinterface", "id": "9001", "version": "2.5.0", "installedVersion": "2.4.1", "url": "https://www.wowinterface.com/downloads/info9001#changelog"}
   },
   "curseforge:bagsort": {
    "state": "current",
@@ -281,7 +282,18 @@
   "local:TradeLedger": {
    "state": "available",
    "latest": "340",
-   "source": "curseforge"
+   "source": "curseforge",
+   "offer": {"source": "curseforge", "id": "trade-ledger", "version": "340", "installedVersion": "339", "url": "https://www.curseforge.com/wow/addons/trade-ledger/files/900340/changelog"}
+  }
+ },
+ "releaseNotes": {
+  "wowi:9001": {
+   "bullets": ["Added an option to hide the waypoint arrow in combat.", "Fixed the waypoint arrow pointing to the previous quest after changing zones.", "Removed completed quests from the nearby objectives list."],
+   "message": ""
+  },
+  "local:TradeLedger": {
+   "bullets": [],
+   "message": "No specific changes could be verified from the published notes for this update."
   }
  },
  "catalog": [

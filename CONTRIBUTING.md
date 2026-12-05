@@ -36,6 +36,12 @@ they belong to the system's Omarchy package.
 
 `backend.py` is what the window calls for anything that touches files or the network. `wowdir.py` finds game installs and reads `.toc` files, `library.py` changes the AddOns folder, `sources.py` talks to CurseForge and WoWInterface, and `catalog.py` builds the Browse list.
 
+`release_notes.py` runs only when **What changed?** is opened. It reads the
+offered CurseForge file's changelog or the matching WoWInterface changelog;
+GitHub is used only to look up pull requests already cited by the notes, never
+as an addon download source. `Smoke.qml` with `SMOKE_SHOTS` set captures both
+the filled and empty preview in demo mode.
+
 ## Check installer behavior without replacing your app
 
 Read [scripts/install.py](scripts/install.py) before changing it. It stages a

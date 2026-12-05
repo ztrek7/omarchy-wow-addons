@@ -28,7 +28,7 @@ from library import Problem
 
 CACHE = Path(os.environ.get("XDG_CACHE_HOME") or wowdir.HOME / ".cache") / "wow-addons"
 WOWI = "https://api.mmoui.com/v3/game/WOW"
-VERSION = "0.2.1"
+VERSION = "0.3.0"
 USER_AGENT = f"omarchy-wow-addons/{VERSION} (+https://github.com/ztrek7/omarchy-wow-addons)"
 CATALOG_TTL = 6 * 3600
 MAX_DOWNLOAD = 4 * 1024**3
@@ -63,7 +63,7 @@ class TrustedRedirects(urllib.request.HTTPRedirectHandler):
 
 
 @contextmanager
-def open_response(url, *, accept, hosts, encoding):
+def open_response(url, *, accept, hosts, encoding, timeout=45):
     if urllib.parse.urlsplit(url).scheme != "https":
         raise Problem("Only HTTPS downloads are allowed.")
     if not trusted(url, hosts):
@@ -72,7 +72,7 @@ def open_response(url, *, accept, hosts, encoding):
     request = urllib.request.Request(url, headers=headers)
     opener = urllib.request.build_opener(TrustedRedirects(hosts))
     try:
-        with opener.open(request, timeout=45) as response:
+        with opener.open(request, timeout=timeout) as response:
             if not trusted(response.geturl(), hosts):
                 raise Problem("The download was redirected to a site this app doesn't download from.")
             yield response
@@ -82,8 +82,8 @@ def open_response(url, *, accept, hosts, encoding):
         raise Problem(f"Couldn't reach {urllib.parse.urlsplit(url).hostname}: {getattr(error, 'reason', error)}")
 
 
-def fetch(url, limit=64 * 1024 * 1024, accept="application/json", hosts=API_HOSTS):
-    with open_response(url, accept=accept, hosts=hosts, encoding="gzip") as response:
+def fetch(url, limit=64 * 1024 * 1024, accept="application/json", hosts=API_HOSTS, timeout=45):
+    with open_response(url, accept=accept, hosts=hosts, encoding="gzip", timeout=timeout) as response:
         data = response.read(limit + 1)
         if response.headers.get("Content-Encoding", "").lower() == "gzip" and len(data) <= limit:
             try:
@@ -96,9 +96,9 @@ def fetch(url, limit=64 * 1024 * 1024, accept="application/json", hosts=API_HOST
     return data
 
 
-def fetch_json(url):
+def fetch_json(url, **options):
     try:
-        return json.loads(fetch(url))
+        return json.loads(fetch(url, **options))
     except ValueError:
         raise Problem(f"{urllib.parse.urlsplit(url).hostname} returned something other than JSON.")
 
@@ -210,13 +210,18 @@ def bbcode_text(value):
     return text.strip()[:8000]
 
 
-def wowi_details(addon_id):
+def wowi_item(addon_id, **options):
     if not str(addon_id).isdigit():
         raise Problem("Unknown WoWInterface addon.")
-    data = fetch_json(f"{WOWI}/filedetails/{addon_id}.json")
+    data = fetch_json(f"{WOWI}/filedetails/{addon_id}.json", **options)
     item = data[0] if isinstance(data, list) and data else None
     if not isinstance(item, dict):
         raise Problem("WoWInterface has no details for that addon.")
+    return item
+
+
+def wowi_details(addon_id):
+    item = wowi_item(addon_id)
     return {
         "id": str(addon_id),
         "name": html.unescape(item.get("UIName") or ""),
@@ -309,13 +314,13 @@ def iso_ms(value):
         return 0
 
 
-def cfwidget(project):
+def cfwidget(project, **options):
     project = str(project).lower()
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", project):
         raise Problem("Unknown CurseForge project.")
     path = project if project.isdigit() else f"wow/addons/{project}"
     try:
-        data = fetch_json(f"{CFWIDGET}/{path}")
+        data = fetch_json(f"{CFWIDGET}/{path}", **options)
     except Problem as error:
         raise Problem(f"Couldn't look up CurseForge project {project}: {error}")
     if not isinstance(data, dict) or not isinstance(data.get("files"), list):

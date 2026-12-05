@@ -69,6 +69,20 @@ FAKE_HELPER = textwrap.dedent("""\
         print(json.dumps(response))
         sys.exit(0)
 
+    if action == "releaseNotes":
+        assert request["offer"]["revision"] == 2000
+        attempts = sum(json.loads(line)["action"] == action for line in log_path.read_text().splitlines())
+        if attempts == 1:
+            time.sleep(0.25)
+            print(json.dumps({"ok": True, "notes": {"bullets": ["Fixed the waypoint arrow after changing zones."], "message": ""}}))
+        elif attempts == 2:
+            time.sleep(0.2)
+            sys.exit(1)
+        else:
+            time.sleep(2)
+            print(json.dumps({"ok": True, "notes": {"bullets": ["Must not show this stale result."], "message": ""}}))
+        sys.exit(0)
+
     print(json.dumps({"ok": False, "error": f"Unexpected test action: {action}"}))
 """)
 
@@ -120,6 +134,8 @@ HARNESS_QML = textwrap.dedent("""\
                 let checkBannerLabel = app.find(app.windowItem, "checkBannerLabel")
                 let checkProgressBar = app.find(app.windowItem, "checkProgressBar")
                 let updateAll = app.find(app.windowItem, "updateAll")
+                let overlay = app.windowItem.Window.window.contentItem
+                let whatChanged = app.find(app.installedView, "whatChangedButton")
 
                 if (app.phase === 0) {{
                     // Wait for local startup listing to finish.
@@ -165,12 +181,13 @@ HARNESS_QML = textwrap.dedent("""\
                     app.assert(checkButton.enabled && checkButton.text === "↻  Check updates" && app.lastChecked !== "",
                                "check button re-enabled and lastChecked recorded")
 
-                    // Scenario 2: explicit check -> no updates found (all up to date).
-                    checkButton.clicked()
-                    app.assert(app.checking && checkBanner.visible && checkProgressBar.visible && !checkButton.enabled,
-                               "second explicit check shows immediate indicator")
+                    app.installedView.selectedId = "wowi:9001"
+                    app.assert(whatChanged.visible && !app.notesRequest, "notes are requested only when opened")
+                    whatChanged.clicked()
+                    app.assert(!app.busy && !app.checking && app.find(overlay, "notesInstall").enabled, "loading notes doesn't block updates")
+                    app.assert(app.find(overlay, "notesMessage").text === "Loading release notes…", "shows separate notes loading state")
                     app.ticks = 0
-                    app.phase = 3
+                    app.phase = 6
                     return
                 }}
 
@@ -184,6 +201,7 @@ HARNESS_QML = textwrap.dedent("""\
                     app.assert(checkBannerLabel.text === "All 2 checked addons are up to date",
                                "up-to-date label: " + checkBannerLabel.text)
                     app.assert(checkButton.enabled && !updateAll.visible, "Update all hidden when up to date")
+                    app.assert(!whatChanged.visible && !app.notesRequest && !app.notesResult, "changed offer closes the preview and drops its result")
 
                     // Scenario 3: explicit check -> top-level error response.
                     checkButton.clicked()
@@ -222,6 +240,34 @@ HARNESS_QML = textwrap.dedent("""\
                     stop()
                     Qt.quit()
                 }}
+
+                if (app.phase === 6) {{
+                    if (!app.notesResult) return
+                    app.assert(app.find(overlay, "notesBullet").text === "Fixed the waypoint arrow after changing zones.", "notes worker populates plain-text bullets")
+                    app.find(overlay, "closeNotes").clicked()
+                    whatChanged.clicked()
+                    app.phase = 7
+                    return
+                }}
+
+                if (app.phase === 7) {{
+                    if (!app.notesResult) return
+                    app.assert(app.find(overlay, "notesMessage").text.includes("Couldn’t load release notes"), "notes worker failure is shown, without invented changes")
+                    app.assert(app.find(overlay, "notesSource").visible && app.find(overlay, "notesInstall").enabled, "source and update remain available after failure")
+                    app.find(overlay, "closeNotes").clicked()
+                    whatChanged.clicked()
+                    // While a third lookup is loading, a new check can finish and invalidate the old offer.
+                    app.phase = 8
+                    app.ticks = 0
+                    return
+                }}
+
+                if (app.phase === 8 && app.ticks >= 3) {{
+                    checkButton.clicked()
+                    app.assert(app.checking && !app.notesResult && checkBanner.visible && checkProgressBar.visible && !checkButton.enabled,
+                               "second explicit check shows immediate progress during a notes lookup")
+                    app.phase = 3
+                }}
             }}
         }}
     }}
@@ -250,7 +296,10 @@ class ManualAddonChecksUI(unittest.TestCase):
                         "ok": True,
                         "checks": {
                             "curseforge:bagsort": {"state": "current", "latest": "1.0.0", "source": "curseforge"},
-                            "wowi:9001": {"state": "available", "latest": "2.5.0", "source": "wowinterface"},
+                            "wowi:9001": {"state": "available", "latest": "2.5.0", "source": "wowinterface", "offer": {
+                                "source": "wowinterface", "id": "9001", "revision": 2000, "version": "2.5.0", "installedVersion": "2.4.1",
+                                "url": "https://www.wowinterface.com/downloads/info9001#changelog",
+                            }},
                         },
                     },
                 },
@@ -300,6 +349,9 @@ class ManualAddonChecksUI(unittest.TestCase):
             actions = [entry.get("action") for entry in logged]
             self.assertIn("list", actions)
             self.assertNotIn("checkManager", actions)
+            self.assertNotIn("update", actions)
+            self.assertEqual(actions.count("releaseNotes"), 3, actions)
+            self.assertLess(actions.index("check"), actions.index("releaseNotes"))
             # Exactly 4 explicit checks (one per scenario; no automatic startup check and duplicate click ignored).
             check_calls = [entry for entry in logged if entry.get("action") == "check"]
             self.assertEqual(len(check_calls), 4, check_calls)

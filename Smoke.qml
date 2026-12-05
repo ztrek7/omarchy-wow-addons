@@ -25,6 +25,15 @@ App {
         if (!folder) { next(); return }
         app.windowItem.grabToImage(result => { result.saveToFile(folder + "/" + name + ".png"); next() })
     }
+    function popupShot(name, next) {
+        let folder = Quickshell.env("SMOKE_SHOTS")
+        if (!folder) { next(); return }
+        let body = app.find(app.windowItem.Window.window.contentItem, "notesBody")
+        app.check(body.grabToImage(result => {
+            app.check(result.saveToFile(folder + "/" + name + ".png"), "saved " + name)
+            next()
+        }), "captured " + name)
+    }
     Timer {
         interval: 1000
         running: true
@@ -318,7 +327,38 @@ App {
             nativeWindow.close()
             app.check(nativeWindow.visible, "closing while busy keeps the window visible")
             app.request = {}
-            Qt.callLater(() => app.shot("settings", () => { console.log("SMOKE PASSED"); Qt.quit() }))
+            Qt.callLater(() => app.shot("settings", () => {
+                app.page = "installed"
+                app.installedView.selectedId = "wowi:9001"
+                app.find(app.installedView, "whatChangedButton").clicked()
+                notesTimer.start()
+            }))
+        }
+    }
+    Timer {
+        id: notesTimer
+        interval: 100
+        onTriggered: {
+            let overlay = app.windowItem.Window.window.contentItem
+            app.check(app.find(overlay, "notesVersion")?.text.includes("2.4.1  →  2.5.0"), "preview separates the installed and offered versions")
+            app.check(app.find(overlay, "notesBullet")?.text.includes("hide the waypoint arrow in combat"), "preview displays specific changes as bullets")
+            app.check(app.find(overlay, "notesSource")?.visible && app.find(overlay, "notesInstall")?.enabled, "source and install available before updating")
+            app.popupShot("what-changed", () => {
+                app.find(overlay, "closeNotes").clicked()
+                app.installedView.selectedId = "local:TradeLedger"
+                app.find(app.installedView, "whatChangedButton").clicked()
+                missingNotesTimer.start()
+            })
+        }
+    }
+    Timer {
+        id: missingNotesTimer
+        interval: 100
+        onTriggered: {
+            let overlay = app.windowItem.Window.window.contentItem
+            app.check(app.find(overlay, "notesMessage")?.text.includes("No specific changes"), "missing notes are explicit")
+            app.check(!app.find(overlay, "notesBullet") && app.find(overlay, "notesSource")?.visible, "no invented changes; source remains available")
+            app.popupShot("what-changed-missing", () => { console.log("SMOKE PASSED"); Qt.quit() })
         }
     }
 }
