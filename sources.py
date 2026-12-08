@@ -42,6 +42,14 @@ API_HOSTS = ("api.mmoui.com", "api.cfwidget.com", "raw.githubusercontent.com")
 DOWNLOAD_HOSTS = ("wowinterface.com", "forgecdn.net")
 
 
+class TemporaryFailure(Problem):
+    """The same request can be retried later."""
+
+
+class MissingRelease(Problem):
+    """The provider cannot supply this project or compatible file."""
+
+
 def trusted(url, hosts):
     """Whether url is HTTPS on one of hosts or a subdomain of one."""
     parts = urllib.parse.urlsplit(url)
@@ -77,9 +85,14 @@ def open_response(url, *, accept, hosts, encoding, timeout=45):
                 raise Problem("The download was redirected to a site this app doesn't download from.")
             yield response
     except urllib.error.HTTPError as error:
-        raise Problem(f"{urllib.parse.urlsplit(url).hostname} answered {error.code} {error.reason}.")
+        problem = Problem
+        if error.code in (404, 410):
+            problem = MissingRelease
+        elif error.code in (408, 425, 429) or 500 <= error.code < 600:
+            problem = TemporaryFailure
+        raise problem(f"{urllib.parse.urlsplit(url).hostname} answered {error.code} {error.reason}.") from error
     except (OSError, http.client.HTTPException) as error:
-        raise Problem(f"Couldn't reach {urllib.parse.urlsplit(url).hostname}: {getattr(error, 'reason', error)}")
+        raise TemporaryFailure(f"Couldn't reach {urllib.parse.urlsplit(url).hostname}: {getattr(error, 'reason', error)}")
 
 
 def fetch(url, limit=64 * 1024 * 1024, accept="application/json", hosts=API_HOSTS, timeout=45):
@@ -216,7 +229,7 @@ def wowi_item(addon_id, **options):
     data = fetch_json(f"{WOWI}/filedetails/{addon_id}.json", **options)
     item = data[0] if isinstance(data, list) and data else None
     if not isinstance(item, dict):
-        raise Problem("WoWInterface has no details for that addon.")
+        raise MissingRelease("WoWInterface has no details for that addon.")
     return item
 
 
@@ -322,9 +335,9 @@ def cfwidget(project, **options):
     try:
         data = fetch_json(f"{CFWIDGET}/{path}", **options)
     except Problem as error:
-        raise Problem(f"Couldn't look up CurseForge project {project}: {error}")
+        raise type(error)(f"Couldn't look up CurseForge project {project}: {error}") from error
     if not isinstance(data, dict) or not isinstance(data.get("files"), list):
-        raise Problem("CFWidget is still gathering that CurseForge project. Try again in a minute.")
+        raise TemporaryFailure("CFWidget is still gathering that CurseForge project. Try again in a minute.")
     return data
 
 
@@ -349,7 +362,7 @@ def curseforge_release(project, game, listed_updated=0, other_games=False):
         raise Problem(f"CFWidget's copy of {title} is out of date (its newest file is from {seen}), so it can't be installed from CurseForge right now.")
     chosen = choose_curseforge_file(files, game, other_games)
     if not chosen:
-        raise Problem(f"CurseForge has no release of {title} for this game version.")
+        raise MissingRelease(f"CurseForge has no release of {title} for this game version.")
     page = (data.get("urls") or {}).get("curseforge") or ""
     slug = CURSEFORGE_PAGE.match(page)
     file_id = chosen["id"]

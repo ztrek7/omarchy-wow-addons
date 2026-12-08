@@ -121,10 +121,10 @@ Scope {
         let text = lines.join("\n")
         return home ? text.split(home).join("~") : text
     }
-    function log(message, error) {
+    function log(message, error, recovery) {
         status = message
         failed = !!error
-        events = [{time: new Date().toLocaleTimeString(), message: message, error: !!error}].concat(events).slice(0, 100)
+        events = [{time: new Date().toLocaleTimeString(), message: message, error: !!error, recovery: recovery || null}].concat(events).slice(0, 100)
     }
     function execute(data) {
         if (busy) return
@@ -137,6 +137,8 @@ Scope {
         errors = ""
         if (data.action === "update") {
             let ids = data.ids || []
+            events = events.map(e => e.recovery?.game === data.game && ids.includes(e.recovery.id)
+                ? Object.assign({}, e, {recovery: null}) : e)
             let firstId = ids[0] || ""
             let firstName = addons.find(a => a.id === firstId)?.name || ""
             checkResult = null
@@ -499,7 +501,12 @@ Scope {
             return
         }
         if (data.results) {
-            data.results.forEach(r => log(r.message, !r.ok))
+            data.results.forEach(r => {
+                let offer = request.offers?.[r.id]
+                let recovery = action === "update" && !r.ok && r.recovery && offer
+                    ? {action: r.recovery, id: r.id, game: request.game, offer: offer} : null
+                log(r.message, !r.ok, recovery)
+            })
             let failures = data.results.filter(r => !r.ok).length
             log((data.results.length - failures) + (action === "remove" ? " removed · " : " updated · ") + failures + " failed" + (gameRunning ? " · /reload in game to apply" : ""), failures > 0)
             let next = Object.assign({}, checks)
@@ -999,6 +1006,35 @@ Scope {
                                     anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 13
                                     UI.Label { text: eventRow.modelData.time; color: UI.Theme.muted; font.pixelSize: 10 }
                                     UI.Label { Layout.fillWidth: true; text: eventRow.modelData.message; color: eventRow.modelData.error ? UI.Theme.danger : UI.Theme.foreground; wrapMode: Text.Wrap; font.pixelSize: 12 }
+                                    RowLayout {
+                                        id: recoveryRow
+                                        readonly property var item: eventRow.modelData.recovery
+                                        readonly property var current: item ? app.checks[item.id]?.offer : null
+                                        visible: !!item && item.game === app.game?.addons && !!current
+                                            && current.source === item.offer.source && current.id === item.offer.id
+                                            && current.revision === item.offer.revision
+                                        enabled: !app.busy && !app.checking
+                                        UI.ActionButton {
+                                            visible: recoveryRow.item?.action === "retry"
+                                            text: "Retry update"
+                                            onClicked: app.update([recoveryRow.item.id])
+                                        }
+                                        UI.ActionButton {
+                                            visible: recoveryRow.item?.action === "recheck"
+                                            text: "Check for updates"
+                                            onClicked: app.checkUpdates(true)
+                                        }
+                                        UI.ActionButton {
+                                            visible: recoveryRow.item?.action === "manual" && !!recoveryRow.item?.offer.url
+                                            text: "Open addon page ↗"
+                                            onClicked: Qt.openUrlExternally(recoveryRow.item.offer.url.split("/files/")[0].split("#")[0])
+                                        }
+                                        UI.ActionButton {
+                                            visible: recoveryRow.item?.action === "manual"
+                                            text: "Add downloaded ZIP…"
+                                            onClicked: app.confirm("add", {manualZip: true})
+                                        }
+                                    }
                                 }
                             }
                             UI.Label { anchors.centerIn: parent; visible: app.events.length === 0; text: "Installs, updates, and changes will appear here."; color: UI.Theme.muted }
@@ -1055,7 +1091,7 @@ Scope {
                 spacing: 16
                 UI.Label {
                     Layout.fillWidth: true
-                    text: app.dialogAction === "add" ? "Add an addon"
+                    text: app.dialogAction === "add" ? (app.dialogTarget?.manualZip ? "Install a downloaded ZIP" : "Add an addon")
                         : app.dialogAction === "remove" ? "Remove " + app.dialogTarget.name + "?"
                         : app.dialogAction === "replace" ? "Replace existing folders?"
                         : "Install " + app.updateIds.length + " update" + (app.updateIds.length === 1 ? "?" : "s?")
@@ -1063,7 +1099,9 @@ Scope {
                 }
                 UI.Label {
                     Layout.fillWidth: true
-                    text: app.dialogAction === "add" ? "Paste an addon's CurseForge or WoWInterface page, or the path of a .zip you downloaded. The right file is picked for " + app.gameLabel() + "."
+                    text: app.dialogAction === "add" && app.dialogTarget?.manualZip
+                        ? "Choose the publisher’s ZIP for " + app.gameLabel() + ". Installing a ZIP can switch the addon to manual updates."
+                        : app.dialogAction === "add" ? "Paste an addon's CurseForge or WoWInterface page, or the path of a .zip you downloaded. The right file is picked for " + app.gameLabel() + "."
                         : app.dialogAction === "remove" ? (app.dialogTarget.summary || "") + " The folders move to the trash. Saved settings stay in WTF."
                         : app.dialogAction === "replace" ? (app.dialogTarget.name || "This addon") + " installs folders you already have: " + (app.dialogTarget.clashes || []).join(", ") + ". The current copies move to the trash."
                         : app.updateIds.map(id => "  •  " + (app.addons.find(a => a.id === id)?.name || id) + "  →  " + (app.checks[id]?.latest || "")).join("\n")
@@ -1104,6 +1142,7 @@ Scope {
                         primary: app.dialogAction !== "remove"
                         danger: app.dialogAction === "remove"
                         enabled: app.dialogAction === "add" ? app.canInstall && addLocation.text.trim().length > 0
+                            && (!app.dialogTarget?.manualZip || /\.zip$/i.test(addLocation.text.trim()))
                             : app.dialogAction === "replace" ? app.canInstall : !app.busy
                         onClicked: {
                             let action = app.dialogAction
