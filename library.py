@@ -47,6 +47,10 @@ def packages(state, game):
     return state["installs"].setdefault(game["addons"], [])
 
 
+def github_links(state, game):
+    return state.setdefault("githubLinks", {}).setdefault(game["addons"], {})
+
+
 def locations(game):
     addons = Path(game["addons"])
     return addons, addons.parent / wowdir.DISABLED_DIR
@@ -102,27 +106,31 @@ def list_addons(game, state=None):
     meta = {name: wowdir.read_addon(path, game) for name, (path, _) in present.items()}
     rows, owned = [], set()
     records = packages(state, game)
+    github = github_links(state, game)
     for record in list(records):
         dirs = [d for d in record["dirs"] if d in present]
         if not dirs:
             records.remove(record)  # Deleted outside the app.
             continue
         owned.update(dirs)
-        rows.append(row(record["key"], dirs, present, meta, record))
+        rows.append(row(record["key"], dirs, present, meta, record, github.get(record["key"])))
     unmanaged = [name for name in present if name not in owned]
     for main, members in group_unmanaged(unmanaged, meta).items():
-        rows.append(row("local:" + main, members, present, meta, None))
+        key = "local:" + main
+        rows.append(row(key, members, present, meta, None, github.get(key)))
+    for key in github.keys() - {r["id"] for r in rows}:
+        del github[key]
     rows.sort(key=lambda r: r["name"].lower())
     return rows
 
 
-def row(key, dirs, present, meta, record):
+def row(key, dirs, present, meta, record, github=None):
+    record = record or {}
     # Name the addon after its main folder: the shortest name, or the one the record says.
-    main = sorted(dirs, key=lambda d: (len(d), d.lower()))[0]
+    main = record["folder"] if record.get("folder") in dirs else min(dirs, key=lambda d: (len(d), d.lower()))
     info = meta[main]
     entries = [{"name": d, "title": meta[d]["title"], "enabled": present[d][1], "outOfDate": meta[d]["outOfDate"],
                 "loadable": meta[d]["loadable"], "path": str(present[d][0])} for d in sorted(dirs, key=str.lower)]
-    record = record or {}
     # Required addons (## Dependencies) that aren't installed, or are installed but disabled.
     own = {d.lower() for d in dirs}
     installed = {name.lower(): enabled for name, (_, enabled) in present.items()}
@@ -130,12 +138,15 @@ def row(key, dirs, present, meta, record):
                     if dep.lower() not in own and not dep.lower().startswith("blizzard_")}, key=str.lower)
     missing = [dep for dep in needs if dep.lower() not in installed]
     turned_off = [dep for dep in needs if installed.get(dep.lower()) is False]
-    if record.get("source") in UPDATABLE:
-        links = [{"source": record["source"], "id": record["sourceId"]}]
-    elif record:
-        links = []  # A .zip install: the user chose that exact file.
+    if github:
+        links = [{"source": "github", "id": github}]
     else:
-        links = info["links"]
+        if record.get("source") in UPDATABLE:
+            declared = [{"source": record["source"], "id": record["sourceId"]}]
+        else:
+            # A ZIP is pinned unless explicitly linked or its publisher is recognized.
+            declared = [] if record.get("source") == "file" else info["links"]
+        links = declared + [l for l in info["websiteSources"] if all(d["source"] != l["source"] for d in declared)]
     return {
         "id": key,
         "name": record.get("name") or info["title"],
@@ -157,7 +168,9 @@ def row(key, dirs, present, meta, record):
         "updated": record.get("updated", 0),
         "installedAt": record.get("installedAt", ""),
         "path": entries[[e["name"] for e in entries].index(main)]["path"],
-        # Where updates are checked, in order of preference. Hand installs use what their TOC declares.
+        "folder": main,
+        "github": github or "",
+        "knownPublisher": bool(info["websiteSources"]),
         "links": links,
         "requires": needs,
         "missing": missing,
@@ -220,6 +233,7 @@ def remove(game, key, state=None):
         for path in copies(game, d["name"]):
             trash(path)
     records[:] = [r for r in records if r["key"] != key]
+    github_links(state, game).pop(key, None)
     save_state(state)
     note = " Its saved settings stay in WTF." if target["savedVariables"] else ""
     count = len(target["dirs"])

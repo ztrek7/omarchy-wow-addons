@@ -4,7 +4,11 @@
 
 ## Where the addons come from
 
-Addon archives download from CurseForge and WoWInterface. When supplied by the site, the download size or checksum is checked. Arbitrary download links and GitHub addon downloads are not supported. You can also import a `.zip` you downloaded yourself; that file does not receive automatic updates.
+Browse downloads from CurseForge and WoWInterface. When supplied by the site, the download size or checksum is checked. You can also import a `.zip` you downloaded yourself.
+
+For an existing hand install or ZIP import, you can link the publisher’s public GitHub repository from Installed. The link applies only to that addon in that game folder. GitHub checks look at the latest stable release with a numeric tag (such as `v1.2.3`). It must have one attached `AddonFolder.zip` or `AddonFolder-1.2.3.zip`, named after the installed folder. The app checks the file size and any published SHA-256, then checks the ZIP for the installed folder, release version, and game in the TOC before replacing anything. The manager does not use GitHub’s generated source archives, branches, installers, or arbitrary website download URLs.
+
+Twinmap Forever is recognized by its folder, the WoW Forever client, and its `twinmap.app` TOC website. That website identifies its CurseForge listing and official GitHub repository; the manager does not fetch the website during an update check.
 
 WoWInterface supplies a public addon list. For CurseForge, the app uses the public [instawow catalog](https://github.com/layday/instawow-data), plus [CFWidget](https://www.cfwidget.com/) for logos, details, and file lists. This route does not require the user to supply a CurseForge API key.
 
@@ -28,7 +32,7 @@ release client; install fresh addons for the selected game through Browse.
 | What | Where |
 | --- | --- |
 | Settings (game folder, game version, sites) | `~/.config/wow-addons/config.json` |
-| Which site each addon was installed from | `~/.local/share/wow-addons/state.json` |
+| Where addons were installed from and linked GitHub repositories | `~/.local/share/wow-addons/state.json` |
 | Addon catalog, refreshed every 6 hours | `~/.cache/wow-addons/` |
 | The app itself | `~/.local/share/wow-addons/app` |
 

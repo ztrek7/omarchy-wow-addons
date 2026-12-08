@@ -1,10 +1,4 @@
-"""Addon sources: CurseForge and WoWInterface, plus .zip files the user downloaded.
-
-Only these two moderated sites are used, so nothing installs from arbitrary
-repositories or links. Neither needs an API key: WoWInterface publishes an
-open API, and CurseForge projects are read from CFWidget, a public mirror of
-CurseForge's data, with files downloaded from CurseForge's own CDN.
-"""
+"""Marketplace downloads, linked GitHub releases, and local ZIP imports."""
 from contextlib import contextmanager
 import datetime
 import hashlib
@@ -28,7 +22,7 @@ from library import Problem
 
 CACHE = Path(os.environ.get("XDG_CACHE_HOME") or wowdir.HOME / ".cache") / "wow-addons"
 WOWI = "https://api.mmoui.com/v3/game/WOW"
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 USER_AGENT = f"omarchy-wow-addons/{VERSION} (+https://github.com/ztrek7/omarchy-wow-addons)"
 CATALOG_TTL = 6 * 3600
 MAX_DOWNLOAD = 4 * 1024**3
@@ -36,7 +30,7 @@ MAX_UNPACKED = 8 * 1024**3
 MAX_FILES = 100_000
 
 
-# The only hosts anything is fetched from. Redirects must stay among them too.
+# Marketplace and catalog hosts. Redirects must stay among the allowed hosts too.
 API_HOSTS = ("api.mmoui.com", "api.cfwidget.com", "raw.githubusercontent.com")
 # Addon files: WoWInterface's downloads, and CurseForge's CDN (edge.forgecdn.net redirects to mediafilez.forgecdn.net).
 DOWNLOAD_HOSTS = ("wowinterface.com", "forgecdn.net")
@@ -50,38 +44,43 @@ class MissingRelease(Problem):
     """The provider cannot supply this project or compatible file."""
 
 
-def trusted(url, hosts):
+def trusted(url, hosts, exact=False):
     """Whether url is HTTPS on one of hosts or a subdomain of one."""
-    parts = urllib.parse.urlsplit(url)
-    host = (parts.hostname or "").lower()
-    return parts.scheme == "https" and any(host == h or host.endswith("." + h) for h in hosts)
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host = parts.hostname or ""
+        return (parts.scheme == "https" and parts.username is None and parts.port in (None, 443)
+                and any(host == h or (not exact and host.endswith("." + h)) for h in hosts))
+    except ValueError:
+        return False
 
 
 class TrustedRedirects(urllib.request.HTTPRedirectHandler):
     """Refuse a redirect before following it, unless it stays on a trusted host."""
 
-    def __init__(self, hosts):
+    def __init__(self, hosts, exact=False):
         self.hosts = hosts
+        self.exact = exact
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if not trusted(newurl, self.hosts):
+        if not trusted(newurl, self.hosts, self.exact):
             fp.close()
             raise Problem(f"{urllib.parse.urlsplit(req.full_url).hostname} redirected to {urllib.parse.urlsplit(newurl).hostname or 'another site'}, which this app doesn't download from.")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 @contextmanager
-def open_response(url, *, accept, hosts, encoding, timeout=45):
+def open_response(url, *, accept, hosts, encoding, timeout=45, exact_hosts=False):
     if urllib.parse.urlsplit(url).scheme != "https":
         raise Problem("Only HTTPS downloads are allowed.")
-    if not trusted(url, hosts):
+    if not trusted(url, hosts, exact_hosts):
         raise Problem(f"{urllib.parse.urlsplit(url).hostname or 'That link'} isn't a site this app downloads from.")
     headers = {"User-Agent": USER_AGENT, "Accept": accept, "Accept-Encoding": encoding}
     request = urllib.request.Request(url, headers=headers)
-    opener = urllib.request.build_opener(TrustedRedirects(hosts))
+    opener = urllib.request.build_opener(TrustedRedirects(hosts, exact_hosts))
     try:
         with opener.open(request, timeout=timeout) as response:
-            if not trusted(response.geturl(), hosts):
+            if not trusted(response.geturl(), hosts, exact_hosts):
                 raise Problem("The download was redirected to a site this app doesn't download from.")
             yield response
     except urllib.error.HTTPError as error:
@@ -95,8 +94,8 @@ def open_response(url, *, accept, hosts, encoding, timeout=45):
         raise TemporaryFailure(f"Couldn't reach {urllib.parse.urlsplit(url).hostname}: {getattr(error, 'reason', error)}")
 
 
-def fetch(url, limit=64 * 1024 * 1024, accept="application/json", hosts=API_HOSTS, timeout=45):
-    with open_response(url, accept=accept, hosts=hosts, encoding="gzip", timeout=timeout) as response:
+def fetch(url, limit=64 * 1024 * 1024, accept="application/json", hosts=API_HOSTS, timeout=45, exact_hosts=False):
+    with open_response(url, accept=accept, hosts=hosts, encoding="gzip", timeout=timeout, exact_hosts=exact_hosts) as response:
         data = response.read(limit + 1)
         if response.headers.get("Content-Encoding", "").lower() == "gzip" and len(data) <= limit:
             try:
@@ -373,6 +372,7 @@ def curseforge_release(project, game, listed_updated=0, other_games=False):
         "title": title,
         "fileId": file_id,
         "version": chosen.get("display") or chosen["name"],
+        "fileName": chosen["name"],
         "size": chosen.get("filesize") or 0,
         # CurseForge's CDN path: files/<id without last 3 digits>/<last 3 digits, unpadded>/<name>.
         "download": f"https://edge.forgecdn.net/files/{file_id // 1000}/{file_id % 1000}/{urllib.parse.quote(chosen['name'])}",
@@ -383,37 +383,39 @@ def curseforge_release(project, game, listed_updated=0, other_games=False):
 
 # --- Archives ---------------------------------------------------------------
 
-def archive_chunks(url):
-    with open_response(url, accept="application/zip, application/octet-stream, */*", hosts=DOWNLOAD_HOSTS,
-                       encoding="identity") as response:
+def archive_chunks(url, *, hosts=DOWNLOAD_HOSTS, exact_hosts=False):
+    with open_response(url, accept="application/zip, application/octet-stream, */*", hosts=hosts,
+                       encoding="identity", exact_hosts=exact_hosts) as response:
         while chunk := response.read(256 * 1024):
             yield chunk
 
 
-def download(url, destination, md5="", size=0, on_progress=None):
+def download(url, destination, md5="", size=0, on_progress=None, *, sha256="", hosts=None):
     destination = Path(destination)
     total = 0
-    digest = hashlib.md5() if md5 else None
+    digest = hashlib.sha256() if sha256 else hashlib.md5() if md5 else None
+    site = "GitHub" if hosts else "CurseForge"
     if size > MAX_DOWNLOAD:
         raise Problem("The addon download exceeds the 4 GiB archive limit.")
     with tempfile.TemporaryDirectory(dir=destination.parent) as scratch:
         path = Path(scratch) / "archive"
         with path.open("wb") as partial:
-            for chunk in archive_chunks(url):
+            chunks = archive_chunks(url, hosts=hosts, exact_hosts=True) if hosts else archive_chunks(url)
+            for chunk in chunks:
                 total += len(chunk)
                 if total > MAX_DOWNLOAD:
                     raise Problem("The addon download exceeds the 4 GiB archive limit.")
                 if size and total > size:
-                    raise Problem("The download isn't the size CurseForge lists. Nothing was installed.")
+                    raise Problem(f"The download isn't the size {site} lists. Nothing was installed.")
                 partial.write(chunk)
                 if digest:
                     digest.update(chunk)
                 if on_progress:
                     on_progress(total, size)
         if size and size != total:
-            raise Problem("The download isn't the size CurseForge lists. Nothing was installed.")
-        if digest and digest.hexdigest() != md5.lower():
-            raise Problem("The download didn't match WoWInterface's checksum. Nothing was installed.")
+            raise Problem(f"The download isn't the size {site} lists. Nothing was installed.")
+        if digest and digest.hexdigest() != (sha256 or md5).lower():
+            raise Problem(f"The download didn't match {'GitHub' if sha256 else 'WoWInterface'}'s checksum. Nothing was installed.")
         # Publish only the complete, verified archive.
         path.replace(destination)
     return destination

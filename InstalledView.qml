@@ -35,7 +35,8 @@ Item {
                     || (status === 3 && root.app.checks[a.id]?.state === "available") || (status === 4 && a.outOfDate)
                     || (status === 5 && (a.missing.length > 0 || a.requiresDisabled.length > 0)))
                 && (origin === 0 || a.source === ["", "curseforge", "wowinterface"][origin]
-                    || (origin === 3 && !a.managed) || (origin === 4 && a.source === "file"))
+                    || (origin === 3 && !a.managed) || (origin === 4 && a.source === "file")
+                    || (origin === 5 && a.links.some(l => l.source === "github")))
         })
         let sort = sortFilter.currentIndex
         return found.sort((a, b) => {
@@ -111,7 +112,7 @@ Item {
             spacing: 10
             UI.SearchField { id: search; objectName: "installedSearch"; Layout.fillWidth: true; Layout.minimumWidth: 160; placeholderText: "Search installed addons, notes, or folders…" }
             UI.Filter { id: statusFilter; objectName: "statusFilter"; Layout.fillWidth: true; Layout.preferredWidth: 170; Layout.minimumWidth: 120; model: ["Any status", "Enabled", "Disabled", "Update available", "Out of date", "Missing requirements"] }
-            UI.Filter { id: sourceFilter; objectName: "sourceFilter"; Layout.fillWidth: true; Layout.preferredWidth: 160; Layout.minimumWidth: 120; model: ["All sources", "CurseForge", "WoWInterface", "Manual installs", "Zip files"] }
+            UI.Filter { id: sourceFilter; objectName: "sourceFilter"; Layout.fillWidth: true; Layout.preferredWidth: 160; Layout.minimumWidth: 120; model: ["All sources", "CurseForge", "WoWInterface", "Manual installs", "Zip files", "Checks GitHub"] }
             UI.Filter { id: sortFilter; objectName: "installedSort"; Layout.fillWidth: true; Layout.preferredWidth: 180; Layout.minimumWidth: 120; model: ["Name A–Z", "Name Z–A", "Recently installed", "Needs attention", "Most folders"] }
         }
         RowLayout {
@@ -357,8 +358,7 @@ Item {
                                 : detail.updateState === "Queued" ? "Queued to update to version " + (detail.check?.latest || "the latest version") + "."
                                 : detail.updateState === "Updated" ? "Updated to version " + (detail.check?.latest || "the latest version") + "."
                                 : detail.updateState === "Update failed" ? "The update failed. See Activity for details."
-                                : detail.addon.source === "file" ? "Installed from a .zip, so it isn't checked. Install a newer .zip to update it."
-                                : !detail.addon.links.length ? "Its files don't say where it's published on CurseForge or WoWInterface, so it isn't checked. Reinstall it from Browse to get updates."
+                                : !detail.addon.links.length ? (detail.addon.loadable ? "No known update source. Link the publisher’s GitHub repository or install a newer ZIP." : "No update source for this game.")
                                 : detail.checkState === "Checking…" || (root.app.checking && !detail.check) ? "Checking for updates…"
                                 : detail.check?.state === "available" ? "Version " + detail.check.latest + " is available from " + root.app.sourceName(detail.check.source) + "."
                                 : detail.check?.state === "current" ? "Up to date with " + root.app.sourceName(detail.check.source) + " (" + detail.check.latest + ")."
@@ -366,15 +366,24 @@ Item {
                                 : detail.check?.state === "unknown" ? detail.check.message
                                 : "Not checked yet."
                             color: detail.updateState === "Update failed" || (!detail.checkState && detail.check?.state === "error") ? UI.Theme.danger
-                                : detail.updateState === "Updating…" || detail.updateState === "Updated" || detail.checkState === "Checking…" || (root.app.checking && !detail.check && detail.addon?.links.length > 0 && detail.addon?.source !== "file") || detail.check?.state === "available" ? UI.Theme.accent
+                                : detail.updateState === "Updating…" || detail.updateState === "Updated" || detail.checkState === "Checking…" || (root.app.checking && !detail.check && detail.addon?.links.length > 0) || detail.check?.state === "available" ? UI.Theme.accent
                                 : UI.Theme.muted
                             font.pixelSize: 12; wrapMode: Text.WordWrap
                         }
                         UI.Label {
-                            visible: !!detail.addon && !detail.addon.managed && detail.addon.links.length > 0
+                            visible: !!detail.addon && (!!detail.addon.github || (!detail.addon.managed && detail.addon.links.length > 0))
                             Layout.fillWidth: true
-                            text: detail.addon ? "Installed by hand. Checked through " + detail.addon.links.map(l => root.app.sourceName(l.source)).join(", then ") + ", as listed in its files. Updating replaces the folder and tracks it from then on." : ""
+                            text: !detail.addon ? "" : detail.addon.github ? "Update source: github.com/" + detail.addon.github
+                                : "Installed by hand. Checks updates through " + detail.addon.links.map(l => root.app.sourceName(l.source)).join(", then ") + "."
                             color: UI.Theme.muted; font.pixelSize: 11; wrapMode: Text.WordWrap
+                        }
+                        UI.ActionButton {
+                            objectName: "linkGithubButton"
+                            visible: detail.addon?.loadable === true && ["manual", "file", "github"].includes(detail.addon.source)
+                            enabled: !root.app.busy && !root.app.checking
+                            text: detail.addon?.github ? "Change GitHub source…" : "Link GitHub source…"
+                            onClicked: root.app.confirm("linkGithub", {id: detail.addon.id, name: detail.addon.name,
+                                                                        github: detail.addon.github, game: root.app.game.addons})
                         }
                         UI.ActionButton {
                             objectName: "installUpdateButton"

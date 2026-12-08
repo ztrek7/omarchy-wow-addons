@@ -12,6 +12,7 @@ import traceback
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import catalog  # noqa: E402
+import github_addons  # noqa: E402
 import manager_update  # noqa: E402
 import library  # noqa: E402
 from library import Problem  # noqa: E402
@@ -90,6 +91,25 @@ def remove(request):
     return {"results": results}
 
 
+def link_github(request):
+    _, game = current_game(request.get("game"))
+    state = library.load_state()
+    row = library.find_row(game, request["id"], state)
+    if row["source"] in catalog.SOURCES or not row["loadable"]:
+        raise Problem("Only manually installed addons for this game can be linked to GitHub.")
+    url = request["url"].strip()
+    links = library.github_links(state, game)
+    if url:
+        repo = github_addons.repo_from_url(url)
+        if not repo:
+            raise Problem("Paste an HTTPS GitHub repository or Releases page, such as https://github.com/owner/repo.")
+        links[row["id"]] = repo
+    else:
+        links.pop(row["id"], None)
+    library.save_state(state)
+    return {"message": "GitHub source saved. Use Check updates to look for a release." if url else "GitHub source cleared."}
+
+
 def browse_catalog(request):
     return catalog.refresh(force=bool(request.get("force")))
 
@@ -105,14 +125,23 @@ def details(request):
     return {"details": dict(info, id=str(ident))}
 
 
-def resolve_source(request, game, other_games=False):
+def resolve_source(request, game, other_games=False, row=None):
     """Work out what to install: (record, {"url", "md5", "size"} to download, or {"path"} of a local .zip).
 
-    Only CurseForge and WoWInterface are downloaded from. Anything else must be
-    a .zip the user already has. other_games is as in curseforge_release.
+    GitHub is for attached update sources only, never for a new install.
+    other_games is as in curseforge_release.
     """
     kind = request.get("source")
     text = (request.get("location") or "").strip()
+    if kind == "github":
+        if not row:
+            raise Problem("To use GitHub, link an existing addon from Installed.")
+        repo = request["id"]
+        release = github_addons.release(repo, row["folder"])
+        record = {k: release[k] for k in ("version", "tag", "releaseId", "fileId", "folder", "url", "sha256")}
+        record.update(key=row["id"], source=kind, sourceId=repo, name=row["name"])
+        return record, {"url": release["download"], "size": release["size"], "sha256": release["sha256"],
+                        "hosts": github_addons.DOWNLOAD_HOSTS}
     wowi = request.get("id") if kind == "wowinterface" else sources.wowinterface_page(text)
     if wowi:
         info = sources.wowi_details(wowi)
@@ -125,6 +154,8 @@ def resolve_source(request, game, other_games=False):
     project = request.get("id") if kind == "curseforge" else sources.curseforge_project(text)
     if project:
         release = curseforge_release(project, game, other_games)
+        if row:
+            release = addon_version(release, row)
         record = {"key": f"curseforge:{release['project']}", "source": "curseforge", "sourceId": release["project"],
                   "projectId": release.get("projectId", ""), "name": release["title"], "version": release["version"],
                   "fileId": release["fileId"], "url": release["url"]}
@@ -161,6 +192,14 @@ def report_progress(enabled, **event):
         sys.stderr.flush()
 
 
+def addon_version(release, row):
+    # CurseForge's display name can be "Twinmap Forever 1.4.1", not a version.
+    if sources.VERSION_PARTS.fullmatch(release["version"].strip().lower()):
+        return release
+    version = github_addons.archive_version(release.get("fileName", ""), row["folder"])
+    return dict(release, version=version) if version else release
+
+
 def install_one(request, game, state, replaces=None, installed=None, other_games=False, on_progress=None, offer=None):
     """Install one addon. Returns (message, record key).
 
@@ -168,7 +207,8 @@ def install_one(request, game, state, replaces=None, installed=None, other_games
     (row, record) for an update, which refuses a file that isn't newer.
     other_games is as in curseforge_release.
     """
-    record, fetch = resolve_source(request, game, other_games)
+    row = installed[0] if installed else None
+    record, fetch = resolve_source(request, game, other_games, row)
     if offer and not matches_offer(record, offer):
         raise Problem("The offered file changed. Check for updates again before installing.")
     newer = is_newer(record["source"], record, *installed) if installed else True
@@ -181,15 +221,21 @@ def install_one(request, game, state, replaces=None, installed=None, other_games
         archive = fetch.get("path")
         if not archive:
             archive = workspace / "download.zip"
+            expected_size = fetch.get("size")
+            size = expected_size if isinstance(expected_size, int) else 0
             if on_progress:
-                on_progress("downloading", 0, fetch.get("size", 0))
-            sources.download(fetch["url"], archive, fetch.get("md5", ""), fetch.get("size", 0),
-                             on_progress=(lambda done, total: on_progress("downloading", done, total)) if on_progress else None)
+                on_progress("downloading", 0, size)
+            sources.download(fetch["url"], archive, str(fetch.get("md5", "")), size,
+                             on_progress=(lambda done, total: on_progress("downloading", done, total)) if on_progress else None,
+                             sha256=str(fetch.get("sha256", "")), hosts=fetch.get("hosts"))
         if on_progress:
             on_progress("installing", 0, 0)
         unpacked = workspace / "unpacked"
         unpacked.mkdir()
         staged = sources.extract_addons(archive, unpacked)
+        if record["source"] == "github" or (row and row["source"] not in catalog.SOURCES
+                                             and row["knownPublisher"]):
+            github_addons.verify_archive(staged, row, game, record["version"])
         if record["source"] == "file":
             # No catalog identity: name it after the main folder so reinstalling replaces it.
             main = sorted(staged, key=lambda n: (len(n), n.lower()))[0]
@@ -341,7 +387,7 @@ def install(request):
     """Install an addon. From Browse, the addon's other site is tried if the first one fails."""
     _, game = current_game(request.get("game"))
     state = library.load_state()
-    choices = [request] + [dict(alt) for alt in request.get("alternatives") or [] if alt.get("source") in SOURCE_NAMES]
+    choices = [request] + [dict(alt) for alt in request.get("alternatives") or [] if alt.get("source") in catalog.SOURCES]
     if "alternatives" not in request:
         # A pasted page link: the same addon's listing on the other site is the fallback.
         text = request.get("location") or ""
@@ -361,7 +407,7 @@ def requirements(request):
     return {"message": " ".join(notes) or "Nothing else is needed."}
 
 
-SOURCE_NAMES = {"wowinterface": "WoWInterface", "curseforge": "CurseForge"}
+SOURCE_NAMES = {"wowinterface": "WoWInterface", "curseforge": "CurseForge", "github": "GitHub"}
 
 
 def is_newer(source, latest, row, record):
@@ -370,7 +416,9 @@ def is_newer(source, latest, row, record):
 
     latest has the file's "version", plus "fileId" from CurseForge or "updated" from WoWInterface.
     """
-    if record and record["source"] == source:
+    if source == "github":
+        installed = row["tocVersion"]  # The files on disk can be updated outside the manager.
+    elif record and record["source"] == source:
         if source == "curseforge" and record.get("fileId") and latest.get("fileId"):
             return latest["fileId"] > record["fileId"]  # CurseForge numbers files in upload order.
         if source == "wowinterface" and record.get("updated") and latest.get("updated"):
@@ -386,18 +434,21 @@ def is_newer(source, latest, row, record):
 def newest(link, row, record, game, wowi):
     """(latest file metadata, whether it's newer than the installed copy) from one source."""
     source, ident = link["source"], link["id"]
+    if source == "github":
+        release = github_addons.release(ident, row["folder"])
+        return release, is_newer(source, release, row, record)
     if source == "wowinterface":
         entry = wowi.get(ident)
         if not entry:
             raise Problem("not listed in the WoWInterface catalog.")
         return entry, is_newer(source, entry, row, record)
     own = record if (record or {}).get("source") == source else {}
-    release = curseforge_release(own.get("projectId") or ident, game, other_games=bool(own.get("otherGame")))
+    release = addon_version(curseforge_release(own.get("projectId") or ident, game, other_games=bool(own.get("otherGame"))), row)
     return release, is_newer(source, release, row, record)
 
 
 def file_revision(source):
-    return "fileId" if source == "curseforge" else "updated"
+    return "updated" if source == "wowinterface" else "fileId"
 
 
 def update_offer(link, file, row, record, game):
@@ -410,6 +461,9 @@ def update_offer(link, file, row, record, game):
              "revision": file.get(file_revision(source), 0), "flavour": game.get("flavour") if not file.get("otherGame") else None,
              "installedVersion": (own.get("version") if same_project else None) or row["tocVersion"],
              "installedRevision": own.get(file_revision(source), 0) if same_project else 0}
+    if source == "github":
+        offer.update({k: file[k] for k in ("folder", "tag", "releaseId", "sha256")})
+        offer["installedVersion"] = row["tocVersion"]
     return dict(offer, url=release_notes.source_url(offer))
 
 
@@ -418,6 +472,7 @@ def matches_offer(record, offer):
     same_project = (str(record.get("projectId")) == offer["projectId"] if offer.get("projectId")
                     else str(record.get("sourceId")) == offer["id"])
     return (record["source"] == source and same_project and record.get("version") == offer["version"]
+            and (source != "github" or all(record[k] == offer.get(k) for k in ("folder", "tag", "releaseId", "sha256")))
             and record.get(file_revision(source), 0) == offer["revision"])
 
 
@@ -425,7 +480,7 @@ def other_sites(entries):
     """(source, id) -> the same addon's listings on the other site, from the catalog."""
     index = {}
     for entry in entries:
-        refs = [r for r in entry["sources"] if r["source"] in SOURCE_NAMES]
+        refs = [r for r in entry["sources"] if r["source"] in catalog.SOURCES]
         for r in refs:
             others = [{"source": o["source"], "id": o["id"]} for o in refs if o["source"] != r["source"]]
             for ident in (r["id"], r.get("numericId")):
@@ -437,18 +492,17 @@ def other_sites(entries):
 def with_fallbacks(row, index, game):
     """An addon's own site first, then the same addon on the other site, in case the first can't answer.
 
-    Only the site this app installed the addon from is trusted as is. Any other site, including
-    ones a hand install's TOC names, must list the addon for this game, so an update never brings
-    another game's build. A site whose listing is far behind the newest one is left out too, so
-    it can't offer an older version.
+    A linked repository is used alone. For marketplaces, only the one this app installed
+    from is trusted without a game listing. GitHub ZIPs are checked for the game before install.
     """
-    links = list(row["links"])
+    links = [l for l in row["links"] if l["source"] in catalog.SOURCES]
+    github = [l for l in row["links"] if l["source"] == "github"]
     for link in list(links):
         for other in index.get((link["source"], str(link["id"]).lower()), []):
             if all(other["source"] != l["source"] for l in links):
                 links.append(other)
-    own = links[:1] if row["managed"] else []
-    return current_choices(own + [l for l in links[len(own):] if listed_for(l, game)])[0]
+    own = links[:1] if row["source"] in catalog.SOURCES else []
+    return current_choices(own + [l for l in links[len(own):] if listed_for(l, game)])[0] + github
 
 
 def unlisted(row, game):
@@ -467,7 +521,7 @@ def check(request):
     records = {r["key"]: r for r in library.packages(state, game)}
     progress = bool(request.get("progress"))
     total = len(rows)
-    if rows:
+    if any(l["source"] in catalog.SOURCES for row in rows for l in row["links"]):
         report_progress(progress, event="catalog", total=total)
         # Which game each site lists an addon for comes from the catalog, and WoWInterface's versions too.
         try:
@@ -551,6 +605,8 @@ def update(request):
         recovery = "recheck"
         for link in links:
             try:
+                if link["source"] == "github" and not offer:
+                    raise Problem("Check for updates before installing a GitHub release.")
                 record = records.get(key) or {}
                 ident = link["id"]
                 if link["source"] == "curseforge":
@@ -562,7 +618,8 @@ def update(request):
                 message, new_key = install_one({"source": link["source"], "id": ident}, game, state, replaces=key,
                                                installed=(row, records.get(key)), other_games=bool(record.get("otherGame")),
                                                on_progress=on_phase if progress else None, offer=offer)
-                results.append({"id": key, "ok": True, "message": " ".join([message] + add_requirements(game, state, [new_key]))})
+                requirements = [] if link["source"] == "github" else add_requirements(game, state, [new_key])
+                results.append({"id": key, "ok": True, "message": " ".join([message] + requirements)})
                 break
             except Problem as error:
                 if isinstance(error, sources.TemporaryFailure):
@@ -583,6 +640,7 @@ ACTIONS = {"checkManager": lambda request: manager_update.check(),
            "updateManager": lambda request: manager_update.apply(request["version"]),
            "releaseNotes": lambda request: {"notes": release_notes.preview(request["offer"])},
            "list": overview, "configure": configure, "enable": toggle, "disable": toggle, "remove": remove,
+           "linkGithub": link_github,
            "catalog": browse_catalog, "details": details, "logos": logos, "install": install, "requirements": requirements, "check": check, "update": update}
 
 

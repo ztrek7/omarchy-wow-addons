@@ -18,7 +18,7 @@ target = data / "wow-addons" / "app"
 desktop = data / "applications" / "wow-addons.desktop"
 icon = data / "icons/hicolor/scalable/apps/wow-addons.svg"
 RUNTIME = ["App.qml", "InstalledView.qml", "BrowseView.qml", "SettingsView.qml", "backend.py", "catalog.py", "library.py",
-           "manager_update.py", "release_notes.py", "sources.py", "wowdir.py", "run", "LICENSE", "README.md"]
+           "github_addons.py", "manager_update.py", "release_notes.py", "sources.py", "wowdir.py", "run", "LICENSE", "README.md"]
 
 
 def refresh_launcher():

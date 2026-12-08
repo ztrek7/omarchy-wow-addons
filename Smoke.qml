@@ -78,6 +78,16 @@ App {
             app.check(app.rowEntries["wowi:9001"]?.name === "Quest Compass", "installed addon matched to its listing")
             app.check(app.rowEntries["local:TradeLedger"]?.name === "Trade Ledger", "hand install matched through its TOC source")
             app.check(!app.rowEntries["local:OldTimers"], "no listing, no icon")
+            installed.selectedId = "local:TradeLedger"
+            let linkGithub = app.find(installed, "linkGithubButton")
+            app.check(linkGithub.visible && linkGithub.enabled, "manual addon can link a GitHub release source")
+            linkGithub.clicked()
+            let overlay = app.windowItem.Window.window.contentItem
+            let repoField = app.find(overlay, "addLocation"), saveRepo = app.find(overlay, "confirmDialog")
+            app.check(repoField.visible && !saveRepo.enabled, "source dialog requires a link")
+            repoField.text = "https://github.com/author/tradeledger"
+            app.check(saveRepo.enabled && saveRepo.text === "Save source", "source dialog accepts a repository")
+            app.find(overlay, "cancelDialog").clicked()
             let logo = Qt.resolvedUrl("assets/sources/curseforge.png").toString()
             app.cfLogos = {"quest-compass": logo}
             app.check(app.iconFor(app.rowEntries["wowi:9001"]) === logo, "same icon as Browse")

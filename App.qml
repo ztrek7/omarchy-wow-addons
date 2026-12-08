@@ -106,7 +106,7 @@ Scope {
     // Sites with a logo badge; anything else is described in words.
     function hasLogo(source) { return source === "curseforge" || source === "wowinterface" }
     function sourceName(source) {
-        return ({wowinterface: "WoWInterface", curseforge: "CurseForge", wago: "Wago", file: "Zip file", manual: "Manual install"})[source] || source
+        return ({wowinterface: "WoWInterface", curseforge: "CurseForge", github: "GitHub", wago: "Wago", file: "Zip file", manual: "Manual install"})[source] || source
     }
 
     // Version and recent activity for a bug report, with the home folder shortened to ~.
@@ -152,7 +152,7 @@ Scope {
             failed = false
             status = data.action === "update" ? updateSummary()
                 : ({list: "Reading your AddOns folder…", install: "Downloading and installing…", requirements: "Installing what it needs…",
-                    updateManager: "Updating WoW Addons…", remove: "Moving to the trash…", enable: "Enabling…", disable: "Disabling…", configure: "Saving settings…"})[data.action] || "Working…"
+                    updateManager: "Updating WoW Addons…", remove: "Moving to the trash…", enable: "Enabling…", disable: "Disabling…", configure: "Saving settings…", linkGithub: "Saving update source…"})[data.action] || "Working…"
         }
         worker.command = ["python3", helper(), JSON.stringify(data)]
         worker.running = true
@@ -160,13 +160,13 @@ Scope {
     function refresh() { execute({action: "list"}) }
     // Manual checks refresh the catalog. Scheduled checks can use the recent cache.
     function checkUpdates(force) {
-        if (demo || checking || updating || !game) return
+        if (demo || checking || updating || request.action === "linkGithub" || !game) return
         let checkable = addons.filter(a => (a.links || []).length > 0)
         checkResult = null
         checkProgress = {
             currentId: "",
             currentName: "",
-            phase: checkable.length ? "catalog" : "",
+            phase: checkable.some(a => a.links.some(l => l.source !== "github")) ? "catalog" : "",
             completed: 0,
             total: checkable.length
         }
@@ -448,9 +448,9 @@ Scope {
     function confirm(action, target) {
         dialogAction = action
         dialogTarget = target || {}
-        addLocation.text = ""
+        addLocation.text = action === "linkGithub" && target.github ? "https://github.com/" + target.github : ""
         dialog.open()
-        if (action === "add") addLocation.forceActiveFocus()
+        if (action === "add" || action === "linkGithub") addLocation.forceActiveFocus()
     }
 
     function finish(code) {
@@ -513,6 +513,12 @@ Scope {
             data.results.forEach(r => { if (r.ok) delete next[r.id] })
             checks = next
         } else {
+            if (action === "linkGithub") {
+                let next = Object.assign({}, checks)
+                delete next[request.id]
+                checks = next
+                checkResult = null
+            }
             if (action === "install" && request.id) {
                 // The installed copy is now current; drop its stale update check.
                 let next = Object.assign({}, checks)
@@ -520,7 +526,7 @@ Scope {
                 Object.keys(next).filter(k => k.toLowerCase().endsWith(id)).forEach(k => delete next[k])
                 checks = next
             }
-            log(data.message + (gameRunning && action !== "configure" ? " Restart the game or /reload to apply." : ""), false)
+            log(data.message + (gameRunning && !["configure", "linkGithub"].includes(action) ? " Restart the game or /reload to apply." : ""), false)
         }
         // Show the folder as it is now, keeping the message above in the status line.
         return true
@@ -1092,6 +1098,7 @@ Scope {
                 UI.Label {
                     Layout.fillWidth: true
                     text: app.dialogAction === "add" ? (app.dialogTarget?.manualZip ? "Install a downloaded ZIP" : "Add an addon")
+                        : app.dialogAction === "linkGithub" ? "GitHub update source"
                         : app.dialogAction === "remove" ? "Remove " + app.dialogTarget.name + "?"
                         : app.dialogAction === "replace" ? "Replace existing folders?"
                         : "Install " + app.updateIds.length + " update" + (app.updateIds.length === 1 ? "?" : "s?")
@@ -1102,6 +1109,7 @@ Scope {
                     text: app.dialogAction === "add" && app.dialogTarget?.manualZip
                         ? "Choose the publisher’s ZIP for " + app.gameLabel() + ". Installing a ZIP can switch the addon to manual updates."
                         : app.dialogAction === "add" ? "Paste an addon's CurseForge or WoWInterface page, or the path of a .zip you downloaded. The right file is picked for " + app.gameLabel() + "."
+                        : app.dialogAction === "linkGithub" ? "Paste the publisher’s GitHub repository for " + app.dialogTarget.name + ". It must publish a stable addon ZIP named after the addon folder. Only link a repository you trust."
                         : app.dialogAction === "remove" ? (app.dialogTarget.summary || "") + " The folders move to the trash. Saved settings stay in WTF."
                         : app.dialogAction === "replace" ? (app.dialogTarget.name || "This addon") + " installs folders you already have: " + (app.dialogTarget.clashes || []).join(", ") + ". The current copies move to the trash."
                         : app.updateIds.map(id => "  •  " + (app.addons.find(a => a.id === id)?.name || id) + "  →  " + (app.checks[id]?.latest || "")).join("\n")
@@ -1110,10 +1118,10 @@ Scope {
                 UI.SearchField {
                     id: addLocation
                     objectName: "addLocation"
-                    visible: app.dialogAction === "add"
+                    visible: app.dialogAction === "add" || app.dialogAction === "linkGithub"
                     Layout.fillWidth: true
                     implicitHeight: 43
-                    placeholderText: "curseforge.com/wow/addons/…  ·  wowinterface.com/downloads/…  ·  ~/Downloads/addon.zip"
+                    placeholderText: app.dialogAction === "linkGithub" ? "https://github.com/owner/repository" : "curseforge.com/wow/addons/…  ·  wowinterface.com/downloads/…  ·  ~/Downloads/addon.zip"
                     onAccepted: { if (confirmButton.enabled) confirmButton.clicked() }
                 }
                 ColumnLayout {
@@ -1135,19 +1143,32 @@ Scope {
                 UI.Label { visible: app.demo; text: "Preview only. Actions are disabled."; color: UI.Theme.warning; font.pixelSize: 12 }
                 RowLayout {
                     Item { Layout.fillWidth: true }
+                    UI.ActionButton {
+                        objectName: "clearGithubLink"
+                        text: "Clear link"
+                        visible: app.dialogAction === "linkGithub" && !!app.dialogTarget.github
+                        enabled: !app.busy && !app.checking
+                        onClicked: {
+                            dialog.close()
+                            app.execute({action: "linkGithub", id: app.dialogTarget.id, game: app.dialogTarget.game, url: ""})
+                        }
+                    }
                     UI.ActionButton { objectName: "cancelDialog"; text: "Cancel"; onClicked: dialog.close() }
                     UI.ActionButton {
                         id: confirmButton
-                        text: ({add: "Install", remove: "Move to trash", replace: "Replace and install", updateAll: "Update all"})[app.dialogAction] || "OK"
+                        objectName: "confirmDialog"
+                        text: ({add: "Install", remove: "Move to trash", replace: "Replace and install", updateAll: "Update all", linkGithub: "Save source"})[app.dialogAction] || "OK"
                         primary: app.dialogAction !== "remove"
                         danger: app.dialogAction === "remove"
                         enabled: app.dialogAction === "add" ? app.canInstall && addLocation.text.trim().length > 0
                             && (!app.dialogTarget?.manualZip || /\.zip$/i.test(addLocation.text.trim()))
+                            : app.dialogAction === "linkGithub" ? !app.busy && !app.checking && addLocation.text.trim().length > 0
                             : app.dialogAction === "replace" ? app.canInstall : !app.busy
                         onClicked: {
                             let action = app.dialogAction
                             dialog.close()
                             if (action === "add") app.addLocationToQueue(addLocation.text.trim())
+                            else if (action === "linkGithub") app.execute({action: "linkGithub", id: app.dialogTarget.id, game: app.dialogTarget.game, url: addLocation.text.trim()})
                             else if (action === "remove") app.execute({action: "remove", ids: app.dialogTarget.ids, game: app.dialogTarget.game})
                             else if (action === "replace") app.queueInstall(app.dialogTarget.job)
                             else app.update(app.updateIds.slice())
