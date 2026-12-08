@@ -294,6 +294,15 @@ def update_links(fields):
     return links
 
 
+def website_sources(folder, website, flavour):
+    # A publisher's official website can identify a project even if its TOC
+    # doesn't name a marketplace. Never guess a repository from an addon name.
+    if (folder, website.lower().rstrip("/"), flavour) == ("TwinmapForever", "https://twinmap.app", "forever_classic"):
+        return [{"source": "curseforge", "id": "twinmap-forever"},
+                {"source": "github", "id": "catubba/twinmap-forever"}]
+    return []
+
+
 def split_list(value):
     return [item.strip() for item in re.split(r"[,\s]+", value or "") if item.strip()]
 
@@ -336,6 +345,7 @@ def read_addon(folder, game):
         "outOfDate": bool(loadable and target and interfaces and target not in interfaces),
         "loadOnDemand": fields.get("loadondemand", "") == "1",
         "links": update_links(fields),
+        "websiteSources": website_sources(folder.name, fields.get("x-website", ""), flavour),
     }
 
 

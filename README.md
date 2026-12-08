@@ -42,16 +42,20 @@ character. Removed or replaced addons go to the trash; settings in the game's
 
 ## Sources and limits
 
-- **CurseForge and WoWInterface** are the supported download sources. Wago
-  downloads and arbitrary download links are not supported.
+- **CurseForge and WoWInterface** power Browse. For a manually installed or
+  ZIP-imported addon, select it in **Installed → Link GitHub source…**, paste
+  the publisher’s public repository URL, then click **Check updates**.
+  GitHub projects must publish a stable release with a packaged addon ZIP.
+  Wago downloads and arbitrary website or ZIP URLs are not supported.
 - Game labels come from the sites' listings, not a promise that an addon works
   with your client. **Any game version** can expose addons listed for other games.
 - CurseForge listings depend on community catalog data and CFWidget. When a
   file list is stale, the app refuses it and may use a suitable WoWInterface
   listing instead. If neither works, download the ZIP yourself and add it.
-- **ZIPs imported through the app do not receive automatic updates.** Addons
-  copied into the game by hand can be checked when their metadata identifies a
-  supported source that lists them for your game.
+- Addons copied into the game by hand can be checked when their metadata identifies a
+  supported source for your game. The manager recognizes `twinmap.app` for Twinmap
+  Forever without a link: it checks CurseForge first, then the official GitHub
+  release if CurseForge can't answer. Other ZIP imports stay as-is unless you link them.
 - If two version strings cannot be reliably ordered, the app reports that
   instead of offering a possible downgrade.
 

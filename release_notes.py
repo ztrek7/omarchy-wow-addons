@@ -6,6 +6,7 @@ from html.parser import HTMLParser
 import re
 
 from library import Problem
+import github_addons
 import sources
 import wowdir
 
@@ -80,6 +81,7 @@ class NoteHTML(HTMLParser):
 
 
 MARKDOWN_LINK = re.compile(r"\[([^\]\n]+)\]\((https?://[^\s)]+)\)")
+MARKDOWN_BOLD = re.compile(r"(\*\*|__)(?=\S)(.+?)(?<=\S)\1")
 BULLET = re.compile(r"^(?:[-*+•]|\d+[.)])\s+")
 
 
@@ -106,7 +108,7 @@ def note_lines(raw):
         bullet = bool(BULLET.match(line))
         line = BULLET.sub("", line) if bullet else re.sub(r"^#{1,6}\s+", "", line)
         links = tuple(MARKDOWN_LINK.findall(line))
-        line = MARKDOWN_LINK.sub(r"\1", line).strip().removesuffix("**").removeprefix("**")
+        line = MARKDOWN_BOLD.sub(r"\2", MARKDOWN_LINK.sub(r"\1", line)).strip()
         urls = tuple(url for _, url in links)
         if continued and not bullet and not heading and raw_line.startswith((" ", "\t")):
             lines[-1].text += " " + line
@@ -178,6 +180,7 @@ PR_LINK = re.compile(r"https://github\.com/" + REPO + r"/pull/(\d{1,10})(?:[/?#]
 BARE_PR = re.compile(r"^(?:merge(?:d)?\s+(?:pull request\s+|PR\s+)?|pull request\s+|PR\s+)?(?:\(#?(\d{1,10})\)|#(\d{1,10})|(?:PR|request)\s+(\d{1,10}))(?:\s+from\s+\S+)?\.?$", re.I)
 NAMED_PR = re.compile(r"^(?:(?:merged?\s+)?(?:pull request|PR)\s+)?" + REPO + r"#(\d{1,10})\.?$", re.I)
 NOISE = re.compile(r"^(?:merge\b|(?:full\s+)?changelog\b|(?:build|version|release|tag|commit|packag(?:e|ing))\s*[:#\d]|"
+                   r"(?:virustotal|sha-?256)\s*:|"
                    r"(?:bump(?:ed)?|updat(?:e|ed)|set)\s+(?:(?:the\s+)?(?:toc|interface|version)|\.toc)\b|"
                    r"(?:remove unused code|minor (?:fixes|changes)|bug fixes|(?:various|miscellaneous) (?:bug )?fixes|"
                    r"(?:fixed|fix) (?:a )?(?:bugs?|issues?)|work in progress|initial release|known issues|new features(?: and fixes)?)\.?$|"
@@ -283,6 +286,8 @@ def cf_notes(project, file):
 
 def source_url(offer):
     ident = str(offer.get("id") or "")
+    if offer.get("source") == "github":
+        return github_addons.release_url(ident, str(offer.get("tag") or ""))
     if offer.get("source") == "wowinterface" and numeric(ident):
         return f"https://www.wowinterface.com/downloads/info{ident}#changelog"
     if offer.get("source") == "curseforge" and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,149}", ident) and numeric(offer.get("revision")):
@@ -332,6 +337,12 @@ def preview(offer):
                 return dict(result, message="The listing changed. Check for updates again to see its release notes.")
             lines, coverage = version_sections(note_lines(data.get("UIChangeLog")), version, offer.get("installedVersion") or "")
             groups = [lines]
+        elif offer.get("source") == "github" and url and revision and numeric(offer.get("releaseId")):
+            data = github_addons.release(ident, str(offer.get("folder") or ""), numeric(offer["releaseId"]), timeout=TIMEOUT)
+            if (data["fileId"], data["tag"], data["version"], data["sha256"]) != (revision, offer["tag"], version, offer.get("sha256")):
+                return dict(result, message="The GitHub release changed. Check for updates again to see its release notes.")
+            lines, _ = version_sections(note_lines(data["body"]), version, exact_file=True)
+            groups = [lines]
     except Problem:
         return dict(result, message="Couldn’t load release notes from the source. Try again or open the source page.")
 
@@ -343,6 +354,8 @@ def preview(offer):
     caveats = []
     if target_offline:
         caveats.append("Couldn’t load notes for the offered version. Showing earlier changes only.")
+    elif offer.get("source") == "github":
+        caveats.append("Showing notes for this release only.")
     elif not coverage or missing:
         caveats.append("Some releases in this upgrade may not be covered.")
     if len(bullets) > MAX_BULLETS:
