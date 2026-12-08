@@ -117,7 +117,7 @@ def resolve_source(request, game, other_games=False):
     if wowi:
         info = sources.wowi_details(wowi)
         if not info["download"]:
-            raise Problem("WoWInterface has no download for that addon right now.")
+            raise sources.MissingRelease("WoWInterface has no download for that addon right now.")
         record = {"key": f"wowi:{info['id']}", "source": "wowinterface", "sourceId": info["id"], "name": info["name"],
                   "version": info["version"], "updated": info["updated"], "author": info["author"],
                   "url": f"https://www.wowinterface.com/downloads/info{info['id']}"}
@@ -534,7 +534,7 @@ def update(request):
             links = [link for link in links if link["source"] == offer["source"]]
         if not links:
             message = f"{name}: the offered source is no longer available. Check for updates again." if offer else unlisted(row, game)
-            results.append({"id": key, "ok": False, "message": message})
+            results.append({"id": key, "ok": False, "message": message, "recovery": "recheck"})
             report_progress(progress, event="done", id=key, name=name, ok=False, completed=position, total=total)
             continue
         last_sent = 0.0
@@ -548,19 +548,33 @@ def update(request):
             report_progress(progress, event="phase", id=key, name=name, phase=phase,
                             downloaded=downloaded, size=size, current=position, total=total)
         problems = []
+        recovery = "recheck"
         for link in links:
             try:
                 record = records.get(key) or {}
-                message, new_key = install_one({"source": link["source"], "id": link["id"]}, game, state, replaces=key,
+                ident = link["id"]
+                if link["source"] == "curseforge":
+                    own_id = record.get("projectId") if record.get("source") == "curseforge" else None
+                    if offer and str(ident) in (offer["id"], offer.get("projectId")):
+                        ident = offer.get("projectId") or own_id or ident
+                    else:
+                        ident = own_id or ident
+                message, new_key = install_one({"source": link["source"], "id": ident}, game, state, replaces=key,
                                                installed=(row, records.get(key)), other_games=bool(record.get("otherGame")),
                                                on_progress=on_phase if progress else None, offer=offer)
                 results.append({"id": key, "ok": True, "message": " ".join([message] + add_requirements(game, state, [new_key]))})
                 break
             except Problem as error:
+                if isinstance(error, sources.TemporaryFailure):
+                    recovery = "retry"
+                elif isinstance(error, sources.MissingRelease):
+                    recovery = "manual"
                 problems.append(f"{SOURCE_NAMES[link['source']]}: {error}")
         else:
-            advice = " Check for updates again to see what is available." if offer else ""
-            results.append({"id": key, "ok": False, "message": f"{row['name']}: {' '.join(problems)}{advice}"})
+            message = f"{name}: {' '.join(problems)}"
+            if recovery in ("retry", "manual") and row.get("version"):
+                message += f" Installed version: {row['version']}."
+            results.append({"id": key, "ok": False, "message": message, "recovery": recovery})
         report_progress(progress, event="done", id=key, name=name, ok=results[-1]["ok"], completed=position, total=total)
     return {"results": results}
 

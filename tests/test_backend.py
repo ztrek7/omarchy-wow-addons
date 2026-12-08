@@ -135,6 +135,43 @@ class Backend(FakeInstall):
             self.assertTrue(self.call(action="install", location="https://www.curseforge.com/wow/addons/auctionator")["ok"])
         self.assertEqual(lookup.call_args[0][0], "auctionator")
 
+    def test_update_reuses_numeric_project_and_handles_source_failures(self):
+        data = make_zip({"Auctionator/Auctionator.toc": toc("Auctionator", Version="2")})
+        def release(version, file_id):
+            return dict(self.curse(version, file_id, len(data)), projectId="123")
+
+        with patch.object(sources, "curseforge_release", return_value=release("1", 10)), \
+                patch.object(sources, "archive_chunks", return_value=[data]):
+            self.assertTrue(self.call(action="install", source="curseforge", id="123")["ok"])
+        key = "curseforge:auctionator"
+        with patch.object(sources, "curseforge_release", return_value=release("2", 20)) as lookup:
+            offer = self.call(action="check")["checks"][key]["offer"]
+            self.assertEqual(lookup.call_args.args[0], "123")
+        request = dict(action="update", ids=[key], offers={key: offer})
+        def lookup(ident, *args, **kwargs):
+            self.assertEqual(ident, "123")
+            return release("2", 20)
+        with patch.object(sources, "curseforge_release", side_effect=lookup), \
+                patch.object(sources, "archive_chunks", return_value=[data]):
+            self.assertTrue(self.call(**request)["results"][0]["ok"])
+
+    def test_failed_checked_update_offers_matching_recovery(self):
+        real_release = sources.curseforge_release
+        make_addon(self.addons, "Auctionator", Version="1", **{"X-Curse-Project-ID": "123"})
+        key = "local:Auctionator"
+        with self.listings(games={("curseforge", "123"): "1.15.7"}), \
+                patch.object(sources, "curseforge_release", return_value=dict(self.curse("2"), projectId="123")):
+            offer = self.call(action="check")["checks"][key]["offer"]
+            for error, action in [(sources.TemporaryFailure("offline"), "retry"),
+                                  (sources.MissingRelease("404"), "manual")]:
+                with patch.object(sources, "fetch_json", side_effect=error), \
+                        patch.object(sources, "curseforge_release", wraps=real_release):
+                    result = self.call(action="update", ids=[key], offers={key: offer})["results"][0]
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["recovery"], action)
+                self.assertIn("offline" if action == "retry" else "404", result["message"])
+                self.assertEqual(self.call(action="list")["addons"][0]["tocVersion"], "1")
+
     def test_source_toggles_are_saved(self):
         self.assertEqual(self.call(action="list")["setup"]["sources"], {"curseforge": True, "wowinterface": True})
         self.call(action="configure", sources={"curseforge": False, "wowinterface": True})
