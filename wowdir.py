@@ -265,7 +265,7 @@ def toc_suffixes(game):
 def pick_toc(folder, game):
     """The TOC this game would load, and whether it loads the folder at all."""
     tocs = {}
-    for toc in Path(folder).glob("*.toc"):
+    for toc in Path(folder).glob("*.[tT][oO][cC]"):
         suffix = toc_suffix(Path(folder).name, toc)
         if suffix is not False:
             tocs[(suffix or "").lower()] = toc

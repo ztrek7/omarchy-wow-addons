@@ -416,18 +416,17 @@ def is_newer(source, latest, row, record):
 
     latest has the file's "version", plus "fileId" from CurseForge or "updated" from WoWInterface.
     """
-    if source == "github":
-        installed = row["tocVersion"]  # The files on disk can be updated outside the manager.
-    elif record and record["source"] == source:
+    # Linked GitHub releases and cross-site updates use the version in the installed TOC.
+    own = record if record and record["source"] == source and source != "github" else {}
+    installed = own.get("version") or row["tocVersion"]
+    order = sources.compare_versions(latest.get("version"), installed)
+    if order == -1:
+        return False  # A later upload can carry an older addon version.
+    if own:
         if source == "curseforge" and record.get("fileId") and latest.get("fileId"):
             return latest["fileId"] > record["fileId"]  # CurseForge numbers files in upload order.
         if source == "wowinterface" and record.get("updated") and latest.get("updated"):
             return latest["updated"] > record["updated"]
-        installed = record.get("version") or row["tocVersion"]
-    else:
-        # A hand install, or another site's copy of the addon: only the version says which is newer.
-        installed = row["tocVersion"]
-    order = sources.compare_versions(latest.get("version"), installed)
     return None if order is None else order > 0
 
 

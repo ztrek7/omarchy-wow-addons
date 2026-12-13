@@ -117,17 +117,20 @@ def list_addons(game, state=None):
     unmanaged = [name for name in present if name not in owned]
     for main, members in group_unmanaged(unmanaged, meta).items():
         key = "local:" + main
-        rows.append(row(key, members, present, meta, None, github.get(key)))
+        rows.append(row(key, members, present, meta, None, github.get(key), main))
     for key in github.keys() - {r["id"] for r in rows}:
         del github[key]
     rows.sort(key=lambda r: r["name"].lower())
     return rows
 
 
-def row(key, dirs, present, meta, record, github=None):
+def row(key, dirs, present, meta, record, github=None, main=None):
     record = record or {}
-    # Name the addon after its main folder: the shortest name, or the one the record says.
-    main = record["folder"] if record.get("folder") in dirs else min(dirs, key=lambda d: (len(d), d.lower()))
+    main = main or record.get("folder")
+    if main not in dirs:
+        # Older install records may only list the folders. Use a shared core when there is one.
+        groups = group_unmanaged(dirs, meta)
+        main = next(iter(groups)) if len(groups) == 1 else min(dirs, key=lambda d: (len(d), d.lower()))
     info = meta[main]
     entries = [{"name": d, "title": meta[d]["title"], "enabled": present[d][1], "outOfDate": meta[d]["outOfDate"],
                 "loadable": meta[d]["loadable"], "path": str(present[d][0])} for d in sorted(dirs, key=str.lower)]
@@ -281,6 +284,8 @@ def install(game, staged, record, state=None, replaces=None):
     records[:] = [r for r in records if r["key"] not in keys and r["dirs"]]
     first = next((r.get("installedAt") for r in previous if r.get("installedAt")), None)
     record = dict(record, dirs=sorted(staged, key=str.lower), installedAt=first or now())
+    if old and old["folder"] in staged and not record.get("folder"):
+        record["folder"] = old["folder"]
     if previous:
         record["updatedAt"] = now()
     records.append(record)

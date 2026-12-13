@@ -122,6 +122,53 @@ class Backend(FakeInstall):
             check = self.call(action="check")["checks"]["curseforge:auctionator"]
         self.assertEqual(check["state"], "current")
 
+    def test_grouped_manual_addon_uses_core_manifest_before_and_after_update(self):
+        core, module = "Raid-Core", "Raid-UI"
+        make_addon(self.addons, core, Version="1", **{"X-Curse-Project-ID": "123"})
+        make_addon(self.addons, module, Version="9", Dependencies=core)
+        data = make_zip({f"{core}/{core}.toc": toc(core, Version="2"),
+                         f"{module}/{module}.toc": toc(module, Version="9", Dependencies=core)})
+        key = "local:" + core
+        with self.listings(games={("curseforge", "123"): "1.15.7"}), \
+                patch.object(sources, "curseforge_release", return_value=self.curse("2", size=len(data))), \
+                patch.object(sources, "archive_chunks", return_value=[data]):
+            row = self.call(action="list")["addons"][0]
+            self.assertEqual((row["id"], row["folder"], row["version"]), (key, core, "1"))
+            offer = self.call(action="check")["checks"][key]["offer"]
+            result = self.call(action="update", ids=[key], offers={key: offer})["results"][0]
+            self.assertTrue(result["ok"], result)
+        row = self.call(action="list")["addons"][0]
+        self.assertEqual((row["folder"], row["tocVersion"]), (core, "2"))
+        # Install records from earlier releases may contain only the folder list.
+        state = library.load_state()
+        del library.packages(state, self.game)[0]["folder"]
+        library.save_state(state)
+        self.assertEqual(self.call(action="list")["addons"][0]["folder"], core)
+
+    def test_mixed_case_manifest_extension_keeps_flavour_and_source(self):
+        folder = make_addon(self.addons, "Map", Version="1")
+        (folder / "Map_Vanilla.ToC").write_text(toc("Classic Map", Version="2", **{"X-Curse-Project-ID": "123"}))
+        row = self.call(action="list")["addons"][0]
+        self.assertEqual((row["name"], row["version"]), ("Classic Map", "2"))
+        with self.listings(games={("curseforge", "123"): "1.15.7"}), \
+                patch.object(sources, "curseforge_release", return_value=self.curse("3")):
+            self.assertEqual(self.call(action="check")["checks"]["local:Map"]["state"], "available")
+
+    def test_later_marketplace_upload_cannot_downgrade_managed_addon(self):
+        self.install_curseforge("2.0", "Boss")
+        key = "curseforge:boss"
+        original = (self.addons / "Boss/Boss.toc").read_bytes()
+        with patch.object(sources, "curseforge_release", return_value=self.curse("1.9", file_id=8939587, project="boss")), \
+                patch.object(sources, "archive_chunks") as download:
+            self.assertEqual(self.call(action="check")["checks"][key]["state"], "current")
+            self.assertFalse(self.call(action="update", ids=[key])["results"][0]["ok"])
+            download.assert_not_called()
+        self.assertEqual((self.addons / "Boss/Boss.toc").read_bytes(), original)
+        self.assertFalse(library.TRASH.exists())
+        # A publisher can repack the same version with a higher file ID.
+        with patch.object(sources, "curseforge_release", return_value=self.curse("2.0", file_id=8939587, project="boss")):
+            self.assertEqual(self.call(action="check")["checks"][key]["state"], "available")
+
     def test_zip_installs_are_not_checked(self):
         archive = self.home / "Coords.zip"
         archive.write_bytes(make_zip({"Coords/Coords.toc": toc("Coords", **{"X-WoWI-ID": "1"})}))
